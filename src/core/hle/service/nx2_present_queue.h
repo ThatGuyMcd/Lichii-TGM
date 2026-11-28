@@ -8,6 +8,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <utility>
 
@@ -49,18 +50,29 @@ public:
         }
     }
 
-    /// Enqueues without blocking the present thread; returns no value when all slots are pending.
+    /// Enqueues without blocking. Returns no value when out of slots or memory.
     std::optional<u32> Queue(std::chrono::nanoseconds deadline, u32 fence_id, u32 fence_value,
                              std::shared_ptr<std::atomic<bool>> completion = {}) {
         std::scoped_lock lock{mutex};
         if (stopped || pending.size() == Capacity) {
             return std::nullopt;
         }
-        pending.push_back({deadline, fence_id, fence_value, ++next_value, std::move(completion)});
-        if (pending.size() == 1) {
-            timing.ScheduleEvent(deadline, timer, true);
+        const u32 value = next_value + 1;
+        try {
+            pending.push_back({deadline, fence_id, fence_value, value, std::move(completion)});
+        } catch (const std::bad_alloc&) {
+            return std::nullopt;
         }
-        return next_value;
+        if (pending.size() == 1) {
+            try {
+                timing.ScheduleEvent(deadline, timer, true);
+            } catch (const std::bad_alloc&) {
+                pending.pop_back();
+                return std::nullopt;
+            }
+        }
+        next_value = value;
+        return value;
     }
 
 private:

@@ -26,6 +26,7 @@
 #include <optional>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <utility>
 #include <vector>
 
@@ -2168,9 +2169,16 @@ private:
         std::array<u32, 4> release{};
         std::shared_ptr<std::atomic<bool>> completion;
         if (queued) {
-            completion = std::make_shared<std::atomic<bool>>(false);
-            const auto fence = QueueRelease(w[12], ~w[22], w[24], ctx.GetThread().GetOwnerProcess(),
-                                            completion);
+            std::optional<std::array<u32, 4>> fence;
+            try {
+                completion = std::make_shared<std::atomic<bool>>(false);
+            } catch (const std::bad_alloc&) {
+                // Use the same out-of-resource reply as a failed release enqueue.
+            }
+            if (completion) {
+                fence = QueueRelease(w[12], ~w[22], w[24], ctx.GetThread().GetOwnerProcess(),
+                                     completion);
+            }
             if (!fence) {
                 IPC::ResponseBuilder rb{ctx, 2};
                 rb.PushRaw<u32>(Kernel::ResultOutOfResource.raw);
@@ -2286,14 +2294,21 @@ private:
                 return std::nullopt;
             }
             auto module = service->GetModule();
-            const auto id = module->GetContainer().GetSyncpointManager().TryAllocateSyncpoint(true);
+            auto& allocator = module->GetContainer().GetSyncpointManager();
+            const auto id = allocator.TryAllocateSyncpoint(true);
             if (!id) {
                 LOG_ERROR(Service, "nx2:vi2 release queue unavailable: syncpoint pool is full");
                 return std::nullopt;
             }
+            try {
+                m_release_queue.emplace(system.CoreTiming(), system.Host1x().GetSyncpointManager(),
+                                        *id);
+            } catch (const std::bad_alloc&) {
+                allocator.FreeSyncpoint(*id);
+                return std::nullopt;
+            }
             m_release_syncpoint = *id;
             m_release_module = std::move(module);
-            m_release_queue.emplace(system.CoreTiming(), system.Host1x().GetSyncpointManager(), *id);
         }
         // Keep the existing interval and catch-up policy, mapping the remaining host duration
         // onto CoreTiming, whose clock has a different epoch.
@@ -2312,7 +2327,7 @@ private:
         const auto deadline = system.CoreTiming().GetGlobalTimeNs() + wait;
         const auto value = m_release_queue->Queue(deadline, fence_id, fence_value, completion);
         if (!value) {
-            LOG_ERROR(Service, "nx2:vi2 release queue exhausted at present {}", m_presents);
+            LOG_ERROR(Service, "nx2:vi2 could not enqueue release at present {}", m_presents);
             return std::nullopt;
         }
         m_present_pacer = pacer;

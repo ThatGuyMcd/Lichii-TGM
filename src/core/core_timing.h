@@ -151,7 +151,10 @@ public:
     /// Waits on `event` until next_time, sleeping in the OS for most of it.
     void WaitForEvent(s64 next_time);
 
-    using heap_t = boost::heap::fibonacci_heap<CoreTiming::Event, boost::heap::compare<std::greater<>>>;
+    // The heap increments its stored size before allocating a node. We never query size;
+    // using the root list for empty() keeps the queue usable after a failed insertion.
+    using heap_t = boost::heap::fibonacci_heap<CoreTiming::Event, boost::heap::compare<std::greater<>>,
+                                             boost::heap::constant_time_size<false>>;
     heap_t event_queue;
     s64 global_timer = 0;
 #ifdef _WIN32

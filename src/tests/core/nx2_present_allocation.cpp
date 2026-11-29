@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii-TGM contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -14,10 +15,12 @@
 namespace {
 thread_local int allocations_before_failure = -1;
 thread_local bool allocation_failed = false;
+thread_local bool keep_failing = false;
 } // namespace
 
 void* operator new(std::size_t bytes) {
-    if (allocations_before_failure >= 0 && allocations_before_failure-- == 0) {
+    if ((allocations_before_failure >= 0 && allocations_before_failure-- == 0) ||
+        (allocation_failed && keep_failing)) {
         allocation_failed = true;
         throw std::bad_alloc{};
     }
@@ -88,6 +91,56 @@ bool FailedTimerKeepsHeapUsable() {
     return !f.timing.Advance() && invocations == 1;
 }
 
+bool FailedCancellationScratchPreservesUnrelatedEvents() {
+    for (const int failure_index : {0, 2}) {
+        Fixture f;
+        int cancelled_calls = 0;
+        size_t live_calls = 0;
+        std::array<int, 4> order{};
+        std::array<std::shared_ptr<Core::Timing::EventType>, 4> live;
+        const auto cancelled = Core::Timing::CreateEvent(
+            "cancelled", [&](s64, std::chrono::nanoseconds) -> std::optional<std::chrono::nanoseconds> {
+                ++cancelled_calls;
+                return std::nullopt;
+            });
+        for (size_t i = 0; i < live.size(); ++i) {
+            live[i] = Core::Timing::CreateEvent(
+                "live", [&, i](s64, std::chrono::nanoseconds) -> std::optional<std::chrono::nanoseconds> {
+                    if (live_calls < order.size()) {
+                        order[live_calls] = static_cast<int>(i + 1);
+                    }
+                    ++live_calls;
+                    return std::nullopt;
+                });
+        }
+        for (size_t i = 0; i < 70; ++i) {
+            f.timing.ScheduleEvent(0ns, cancelled, true);
+            if (i % 23 == 0) {
+                f.timing.ScheduleEvent(0ns, live[i / 23], true);
+            }
+        }
+
+        allocation_failed = false;
+        allocations_before_failure = failure_index;
+        keep_failing = true;
+        try {
+            f.timing.UnscheduleEvent(cancelled);
+        } catch (const std::bad_alloc&) {
+            keep_failing = false;
+            return false;
+        }
+        keep_failing = false;
+        allocations_before_failure = -1;
+        if (!allocation_failed || cancelled->sequence_number != 1 || f.timing.Advance() ||
+            cancelled_calls != 0 || live_calls != live.size() ||
+            order != std::array{1, 2, 3, 4}) {
+            return false;
+        }
+    }
+    std::puts("Cancelled all matching events and preserved FIFO order without scratch allocation");
+    return true;
+}
+
 bool FailedEnqueueLeavesFenceAndCompletionRetryable() {
     unsigned cold_failures = 0;
     unsigned warm_failures = 0;
@@ -143,6 +196,11 @@ int main() {
     try {
         if (!FailedTimerKeepsHeapUsable() || !FailedEnqueueLeavesFenceAndCompletionRetryable()) {
             std::fputs("Native present did not recover from a failed allocation\n", stderr);
+            return EXIT_FAILURE;
+        }
+        if (!FailedCancellationScratchPreservesUnrelatedEvents()) {
+            std::fputs("CoreTiming did not preserve events after failed cancellation scratch allocation\n",
+                       stderr);
             return EXIT_FAILURE;
         }
     } catch (const std::bad_alloc&) {

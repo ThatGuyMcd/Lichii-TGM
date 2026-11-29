@@ -41,6 +41,27 @@ TEST_CASE("Native RGB10A2 storage preserves four-byte geometry", "[nx2_image_lay
     REQUIRE(layout.alignment == 0x2000);
 }
 
+TEST_CASE("Native RGB10A2 window buffers accept page-aligned offsets", "[nx2_image_layout]") {
+    constexpr u32 width = 1537, height = 577, pitch_gobs = 101;
+    std::array<u32, 16> preference{
+        0, 2, (height - 1) << 16 | (width - 1), 0, 7, pitch_gobs,
+        static_cast<u32>(Service::Nx2NativeImageFormat::Rgb10A2),
+    };
+    preference[7] = GENERATE(1U, 2U);
+    const auto native = Service::Nx2CalculateNativeImageRequirements(preference, 1);
+    const auto generic = Service::Nx2CalculateImageLayout(preference.data());
+    CHECK(native.width == width);
+    CHECK(native.height == height);
+    CHECK(native.pitch == pitch_gobs * 64);
+    CHECK(native.block_height_log2 == 7);
+    CHECK(native.size == pitch_gobs * 64 * 640);
+    CHECK(native.size == generic.size);
+    CHECK(native.alignment == 0x1000);
+    CHECK((0x1000 & (native.alignment - 1)) == 0);
+    CHECK((0x800 & (native.alignment - 1)) != 0);
+    CHECK(generic.alignment == 0x2000);
+}
+
 TEST_CASE("Native FP16 storage uses eight-byte geometry", "[nx2_image_layout]") {
     auto preference = ColorPreference;
     preference[6] = 5;
@@ -52,6 +73,7 @@ TEST_CASE("Native FP16 storage uses eight-byte geometry", "[nx2_image_layout]") 
     REQUIRE(layout.block_height_log2 == 7);
     REQUIRE(layout.size == 0x3FC0000);
     REQUIRE(layout.alignment == 0x2000);
+    REQUIRE(Service::Nx2CalculateNativeImageRequirements(preference, 1).alignment == layout.alignment);
 }
 
 TEST_CASE("Native FP16 rejects a pitch sized for four-byte pixels", "[nx2_image_layout]") {
@@ -85,11 +107,14 @@ TEST_CASE("Native image base alignment does not shrink tile geometry", "[nx2_ima
 }
 
 TEST_CASE("Unrecognized native image requirements preserve existing layout", "[nx2_image_layout]") {
-    for (u32 field = 0; field < ColorPreference.size(); ++field) {
+    auto base = ColorPreference;
+    base[6] = GENERATE(static_cast<u32>(Service::Nx2NativeImageFormat::Rgba8),
+                       static_cast<u32>(Service::Nx2NativeImageFormat::Rgb10A2));
+    for (u32 field = 0; field < base.size(); ++field) {
         if (field == 2 || field == 4 || field == 5 || field == 7) {
             continue;
         }
-        auto preference = ColorPreference;
+        auto preference = base;
         ++preference[field];
         const auto generic = Service::Nx2CalculateImageLayout(preference.data());
         const auto native = Service::Nx2CalculateNativeImageRequirements(preference, 1);
@@ -98,16 +123,16 @@ TEST_CASE("Unrecognized native image requirements preserve existing layout", "[n
         REQUIRE(native.alignment == generic.alignment);
     }
     for (const u32 variant : {0U, 3U, 0x102U}) {
-        auto preference = ColorPreference;
+        auto preference = base;
         preference[7] = variant;
         CHECK(Service::Nx2CalculateNativeImageRequirements(preference, 1).alignment == 0x2000);
     }
     for (const u32 count : {0U, 2U, 3U}) {
-        const auto layout = Service::Nx2CalculateNativeImageRequirements(ColorPreference, count);
+        const auto layout = Service::Nx2CalculateNativeImageRequirements(base, count);
         REQUIRE(layout.alignment == 0x2000);
     }
     for (const u32 exponent : {0U, 2U, 9U}) {
-        auto preference = ColorPreference;
+        auto preference = base;
         preference[4] = exponent;
         const auto generic = Service::Nx2CalculateImageLayout(preference.data());
         const auto native = Service::Nx2CalculateNativeImageRequirements(preference, 1);
@@ -115,7 +140,7 @@ TEST_CASE("Unrecognized native image requirements preserve existing layout", "[n
         REQUIRE(native.alignment == generic.alignment);
     }
     for (const u32 pitch : {0U, 239U, 4097U}) {
-        auto preference = ColorPreference;
+        auto preference = base;
         preference[5] = pitch;
         const auto generic = Service::Nx2CalculateImageLayout(preference.data());
         const auto native = Service::Nx2CalculateNativeImageRequirements(preference, 1);

@@ -65,13 +65,16 @@ inline Nx2ImageLayout Nx2CalculateImageLayout(const u32* preference) {
 inline Nx2ImageLayout Nx2CalculateNativeImageRequirements(std::span<const u32, 16> preference,
                                                          u32 count) {
     auto layout = Nx2CalculateImageLayout(preference.data());
+    const auto format = static_cast<Nx2NativeImageFormat>(preference[6]);
     if (count != 1 || preference[0] != 0 || preference[1] != 2 || preference[3] != 0 ||
-        preference[4] < 3 || preference[4] > 8 || preference[6] != 1 ||
+        preference[4] < 3 || preference[4] > 8 ||
+        (format != Nx2NativeImageFormat::Rgba8 && format != Nx2NativeImageFormat::Rgb10A2) ||
         (preference[7] != 1 && preference[7] != 2) ||
         layout.pitch != u64{preference[5]} * 64 ||
         std::any_of(preference.begin() + 8, preference.end(), [](u32 value) { return value != 0; })) {
         return layout;
     }
+    // Both four-byte window formats allow page-aligned base offsets.
     layout.alignment = 0x1000;
     return layout;
 }

@@ -64,15 +64,21 @@ std::string ReadableBytesSize(u64 size) noexcept {
 
 u64 DataDirSize(DataDir dir)
 {
-    fs::path data_dir = GetDataDir(dir);
+    const fs::path data_dir = GetDataDir(dir);
     u64 size = 0;
 
-    if (!fs::exists(data_dir))
-        return 0;
-
-    for (const auto &entry : fs::recursive_directory_iterator(data_dir)) {
-        if (!entry.is_directory()) {
-            size += entry.file_size();
+    std::error_code traversal_error;
+    for (fs::recursive_directory_iterator it{data_dir, fs::directory_options::skip_permission_denied,
+                                             traversal_error},
+         end;
+         !traversal_error && it != end; it.increment(traversal_error)) {
+        std::error_code entry_error;
+        if (!it->is_regular_file(entry_error)) {
+            continue;
+        }
+        const auto bytes = it->file_size(entry_error);
+        if (!entry_error) {
+            size += bytes;
         }
     }
 

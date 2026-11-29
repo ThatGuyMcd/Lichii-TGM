@@ -201,6 +201,7 @@ add_executable(tests
     video_core/pending_maps.cpp
     video_core/maxwell_fast_method.cpp
     video_core/maxwell_dma_const_a.cpp
+    hid_core/n64_vibration.cpp
     hid_core/sensor_info.cpp
     common/paged_scalar.cpp
     common/queue_lifetime.cpp
@@ -357,6 +358,8 @@ add_test(NAME unmapped_write_logging COMMAND tests "[unmapped_write_logging]")
 add_test(NAME test_log_isolation COMMAND tests "[test_log_isolation]")
 add_test(NAME test_system_directory_isolation COMMAND tests "[test_system_directory_isolation]")
 add_test(NAME nup_spill_lifetime COMMAND tests "[nup_spill_lifetime]")
+add_test(NAME data_directory_size COMMAND tests "[data_directory_size]")
+add_test(NAME n64_vibration COMMAND tests "[n64_vibration]")
 add_test(NAME sampled_subresource_guard COMMAND tests "[sampled_subresource_guard]")
 add_test(NAME ssa_opaque_phi COMMAND tests "[ssa_opaque_phi]")
 add_test(NAME split_fence_wait COMMAND tests "[split_fence_wait]")

@@ -112,6 +112,23 @@ TEST_CASE("Data directory operations use the configured native path",
     REQUIRE(fs::exists(sentinel));
 }
 
+TEST_CASE("Data directory sizes tolerate unavailable entries", "[data_directory_size]") {
+    DataDirectoryFixture fixture(u8"synthetic-size");
+    const auto directory = fixture.Expected(DataDir::UserNand, {});
+    REQUIRE(FrontendCommon::DataManager::DataDirSize(DataDir::UserNand) == 0);
+    REQUIRE(fs::create_directories(directory.parent_path()));
+    REQUIRE(std::ofstream(directory).put('x').good());
+    CHECK(FrontendCommon::DataManager::DataDirSize(DataDir::UserNand) == 0);
+    REQUIRE(fs::remove(directory));
+    REQUIRE(fs::create_directories(directory / "nested"));
+    REQUIRE(std::ofstream(directory / "plain").write("abc", 3).good());
+    REQUIRE(std::ofstream(directory / "nested/file").write("de", 2).good());
+#ifndef _WIN32
+    fs::create_symlink(directory / "removed", directory / "dangling");
+#endif
+    CHECK(FrontendCommon::DataManager::DataDirSize(DataDir::UserNand) == 5);
+}
+
 TEST_CASE("Mod installation preserves native paths", "[frontend_common][mod_manager]") {
     const auto name = GENERATE(std::u8string{u8"ASCII"}, std::u8string{u8"\u6e38\u620f-\u00e9"});
     const bool copy = GENERATE(true, false);

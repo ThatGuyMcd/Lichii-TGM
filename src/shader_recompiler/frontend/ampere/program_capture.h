@@ -32,9 +32,11 @@ public:
             const s64 target = s64{index} * 16 + 16 + relative;
             if (target < 0 || target % 16 || target >= MaximumInstructions * 16)
                 return Result::InvalidTarget;
-            // CALL.REL.NOINC (bit 86) pushes no return address, but its callee still returns
-            // with RET.REL.NODEC through the link register set ahead of the call.
-            if (opcode == 0x944) {
+            // The predicated NOINC form transfers control without a return link. The
+            // unpredicated form still returns through the link register set before the call.
+            const bool noinc_jump = opcode == 0x944 && instruction.Bits(86, 1) != 0 &&
+                                    instruction.Bits(12, 4) != 7;
+            if (opcode == 0x944 && !noinc_jump) {
                 last_call_target = std::max(last_call_target, static_cast<u32>(target / 16));
             } else {
                 last_forward_target = std::max(last_forward_target, static_cast<u32>(target / 16));

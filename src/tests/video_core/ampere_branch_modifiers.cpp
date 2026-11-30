@@ -8,8 +8,74 @@
 namespace {
 using Shader::Ampere::Instruction;
 using Shader::Ampere::ProgramCaptureState;
+constexpr u32 InstructionBytes = sizeof(Instruction);
 constexpr Instruction Exit{{0x94dU | (7U << 12), 0, 0x03800000, 0}};
 constexpr Instruction Nop{{0x918U | (7U << 12), 0, 0, 0}};
+
+constexpr Instruction RelativeCall(u32 predicate, bool no_increment, u32 offset) {
+    return {{0x944U | (predicate << 12), offset,
+             (7U << 23) | (static_cast<u32>(no_increment) << 22), 0}};
+}
+}
+
+TEST_CASE("Ampere predicated NOINC capture uses jump boundaries",
+          "[ampere][capture][ampere_noinc_capture]") {
+    using Result = ProgramCaptureState::Result;
+    constexpr u32 source = 2, target = 7, ret = 9, end = 11;
+    constexpr u32 offset = (target - source - 1) * InstructionBytes;
+    constexpr u32 relative_return = 0U - (ret + 1) * InstructionBytes;
+    constexpr Instruction return_to_link{{0x950U | (7U << 12) | (37U << 24), relative_return,
+                                          (7U << 23) | (1U << 22) | 0x3ffffU, 0}};
+    struct Trial {
+        u32 predicate;
+        bool no_increment;
+        u32 last_instruction;
+    };
+    for (const auto [predicate, no_increment, last_instruction] :
+         std::array{Trial{2, true, end}, Trial{8 | 2, true, end}, Trial{7, true, ret},
+                    Trial{2, false, ret}}) {
+        CAPTURE(predicate, no_increment);
+        std::array<Instruction, end + 1> code;
+        code.fill(Nop);
+        code[source] = RelativeCall(predicate, no_increment, offset);
+        code[source + 1] = Exit;
+        code[ret] = return_to_link;
+        code[end] = Exit;
+        ProgramCaptureState capture;
+        u32 index = 0;
+        for (; index < code.size(); ++index) {
+            const auto result = capture.Observe(code[index], index);
+            REQUIRE(result != Result::InvalidTarget);
+            if (result == Result::Complete) {
+                break;
+            }
+        }
+        CHECK(index == last_instruction);
+    }
+
+    ProgramCaptureState invalid;
+    CHECK(invalid.Observe(RelativeCall(2, true, offset + 4), source) == Result::InvalidTarget);
+}
+
+TEST_CASE("Ampere predicated NOINC loop exit still lowers to a conditional branch",
+          "[ampere][capture][ampere_noinc_capture]") {
+    using Result = ProgramCaptureState::Result;
+    constexpr u32 predicate = 8 | 4;
+    constexpr u32 backward = 0U - 3U * InstructionBytes;
+    constexpr Instruction loop{{0x947U | (7U << 12), backward | 1U, (7U << 23) | 0x3ffffU, 0}};
+    const std::array code{Nop, RelativeCall(predicate, true, InstructionBytes), loop, Exit};
+    ProgramCaptureState capture;
+    for (u32 index = 0; index < code.size(); ++index) {
+        CHECK(capture.Observe(code[index], index) ==
+              (index + 1 == code.size() ? Result::Complete : Result::Continue));
+    }
+    const auto lowered = Shader::Ampere::LowerToMaxwell(code);
+    INFO(lowered.error);
+    REQUIRE(lowered);
+    CHECK(lowered.source_size == sizeof(code));
+    const u64 jump = lowered.instructions.at(lowered.source_instruction_offsets[1]);
+    CHECK((jump >> 52) == 0xe24);
+    CHECK(((jump >> 16) & 0xf) == predicate);
 }
 
 TEST_CASE("Ampere branch convergence flags are not address bits", "[ampere][fast_fusion_branch]") {

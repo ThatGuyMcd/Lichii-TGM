@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <span>
@@ -25,6 +26,9 @@ struct FileIoBoundsTestAccess {
     }
     static Result Write(IFile& file, s64 offset, s64 length, std::span<const u8> input) {
         return file.Write(InBuffer<Attributes>{input}, FileSys::WriteOption::None, offset, length);
+    }
+    static Result SetSize(IFile& file, s64 size) {
+        return file.SetSize(size);
     }
 };
 } // namespace Service::FileSystem
@@ -70,4 +74,42 @@ TEST_CASE("File services validate the requested length against the mapped span",
         CHECK(Access::Write(file, 0, 0, {}) == ResultSuccess);
         CHECK(data->ReadAllBytes() == original);
     }
+}
+
+TEST_CASE("File service propagates incomplete writes and failed resizes",
+          "[core][filesystem_write_result]") {
+    class LimitedFile final : public FileSys::VectorVfsFile {
+    public:
+        using VectorVfsFile::VectorVfsFile;
+
+        std::size_t Write(const u8* source, std::size_t size, std::size_t offset) override {
+            return VectorVfsFile::Write(source, (std::min)(size, write_limit), offset);
+        }
+        bool Resize(std::size_t size) override {
+            return size <= 8 && VectorVfsFile::Resize(size);
+        }
+        std::size_t write_limit = 2;
+    };
+
+    ScopedSystemTestContext context;
+    Core::System system;
+    auto backing = std::make_shared<LimitedFile>(std::vector<u8>{10, 20, 30, 40});
+    Service::FileSystem::IFile file{system, backing};
+    using Access = Service::FileSystem::FileIoBoundsTestAccess;
+    const std::array<u8, 3> input{5, 6, 7};
+
+    CHECK(Access::Write(file, 1, 3, input) == ResultUnknown);
+    CHECK(backing->ReadAllBytes() == std::vector<u8>{10, 5, 6, 40});
+    backing->write_limit = 0;
+    CHECK(Access::Write(file, 1, 3, input) == ResultUnknown);
+    CHECK(backing->ReadAllBytes() == std::vector<u8>{10, 5, 6, 40});
+    CHECK(Access::SetSize(file, 16) == ResultUnknown);
+    CHECK(backing->GetSize() == 4);
+
+    backing->write_limit = input.size();
+    REQUIRE(Access::SetSize(file, 8) == ResultSuccess);
+    REQUIRE(Access::Write(file, 5, 3, input) == ResultSuccess);
+    CHECK(backing->ReadAllBytes() == std::vector<u8>{10, 5, 6, 40, 0, 5, 6, 7});
+    REQUIRE(Access::SetSize(file, 2) == ResultSuccess);
+    CHECK(backing->ReadAllBytes() == std::vector<u8>{10, 5});
 }

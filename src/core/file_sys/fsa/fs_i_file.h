@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "common/logging.h"
 #include "common/overflow.h"
 #include "core/file_sys/errors.h"
 #include "core/file_sys/fs_file.h"
@@ -147,15 +148,20 @@ private:
     Result DoWrite(s64 offset, const void* buffer, size_t size, const WriteOption& option) {
         const std::size_t written = backend->Write(static_cast<const u8*>(buffer), size, offset);
 
-        ASSERT_MSG(written == size,
-                   "Could not write all bytes to file (requested={:016X}, actual={:016X}).", size,
-                   written);
+        if (written != size) {
+            LOG_ERROR(Service_FS, "File write at {:#x} completed {:#x} of {:#x} bytes", offset,
+                      written, size);
+            R_THROW(ResultUnknown);
+        }
 
         R_SUCCEED();
     }
 
     Result DoSetSize(s64 size) {
-        backend->Resize(size);
+        if (!backend->Resize(size)) {
+            LOG_ERROR(Service_FS, "Could not set file size to {:#x} bytes", size);
+            R_THROW(ResultUnknown);
+        }
         R_SUCCEED();
     }
 

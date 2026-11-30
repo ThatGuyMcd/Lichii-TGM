@@ -24,6 +24,7 @@
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/memory.h"
+#include "shader_recompiler/exception.h"
 #include "tests/core/system_test_context.h"
 #include "video_core/dirty_flags.h"
 #include "video_core/engines/kepler_compute.h"
@@ -319,7 +320,11 @@ public:
     void Draw(bool, u32) override {}
     void DrawTexture() override {}
     void Clear(u32) override {}
-    void DispatchCompute() override {}
+    void DispatchCompute() override {
+        if (on_dispatch_compute) {
+            on_dispatch_compute();
+        }
+    }
     void ResetCounter(VideoCommon::QueryType) override {}
     void Query(GPUVAddr, VideoCommon::QueryType, VideoCommon::QueryPropertiesFlags, u32,
                u32) override {}
@@ -359,6 +364,7 @@ public:
 
     Ranges inner;
     Ranges constant_data;
+    std::function<void()> on_dispatch_compute;
     VideoCommon::OotNetwork::BypassState network;
     Tegra::Engines::Fermi2D::Surface copy_source{}, copy_destination{};
     Tegra::Engines::Fermi2D::Config copy_config{};
@@ -1923,6 +1929,32 @@ struct MappedPages {
 };
 
 } // Anonymous namespace
+
+TEST_CASE("A rejected legacy compute capture leaves later launches available",
+          "[video_core][legacy_compute_capture]") {
+    Fixture f;
+    REQUIRE(f.system.Initialize());
+    MappedPages pages{f};
+    InvalidationRecorder rasterizer;
+    Tegra::Engines::KeplerCompute engine{f.memory};
+    engine.BindRasterizer(&rasterizer);
+    constexpr auto parameter_address = MappedPages::gpu_address + 0x100;
+    engine.CallMethod(f.system, KEPLER_COMPUTE_REG_INDEX(launch_desc_loc),
+                      static_cast<u32>(parameter_address >> 8), true);
+    const auto launch = [&] {
+        engine.CallMethod(f.system, KEPLER_COMPUTE_REG_INDEX(launch), 0, true);
+    };
+    int launches = 0;
+    rasterizer.on_dispatch_compute = [&] {
+        ++launches;
+        throw Shader::RuntimeError("Synthetic capture failure");
+    };
+    REQUIRE_NOTHROW(launch());
+    CHECK(launches == 1);
+    rasterizer.on_dispatch_compute = [&] { ++launches; };
+    REQUIRE_NOTHROW(launch());
+    CHECK(launches == 2);
+}
 
 TEST_CASE("Split tells guest memory writes from what only the GPU caches hold",
           "[video_core][gpu_split_dependencies]") {

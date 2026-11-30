@@ -643,6 +643,8 @@ target_sources(tests PRIVATE
 add_test(NAME host1x_video_close COMMAND tests "[host1x_video_close]")
 set_tests_properties(host1x_video_close PROPERTIES TIMEOUT 30)
 add_test(NAME filesystem_buffer_bounds COMMAND tests "[filesystem_buffer_bounds]")
+add_test(NAME filesystem_write_result COMMAND tests "[filesystem_write_result]")
+add_test(NAME legacy_compute_capture COMMAND tests "[legacy_compute_capture]")
 add_test(NAME album_png COMMAND tests "[album_png]")
 add_test(NAME window_system_exit COMMAND tests "[window_system_exit]")
 add_test(NAME linear_unswizzle COMMAND tests "[linear_unswizzle]")

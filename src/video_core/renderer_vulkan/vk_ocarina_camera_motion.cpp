@@ -11,6 +11,7 @@
 #include "common/logging.h"
 #include "common/settings.h"
 #include "video_core/fsr.h"
+#include "video_core/ocarina_camera.h"
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
 #include "video_core/renderer_vulkan/vk_fsr3_upscaler.h"
 #include "video_core/renderer_vulkan/vk_fsr4_upscaler.h"
@@ -45,51 +46,7 @@
 namespace Vulkan {
 namespace {
 
-using Matrix = std::array<f32, 16>;
-
-/// Reproject depth from the current clip space directly into the previous camera's clip space.
-std::optional<Matrix> ClipToPreviousClip(const Matrix& current, const Matrix& previous) {
-    std::array<std::array<f64, 8>, 4> rows{};
-    for (size_t i = 0; i < 4; ++i) {
-        std::copy_n(current.begin() + i * 4, 4, rows[i].begin());
-        rows[i][i + 4] = 1.0;
-    }
-    for (size_t col = 0; col < 4; ++col) {
-        const auto pivot = std::max_element(rows.begin() + col, rows.end(),
-            [col](const auto& a, const auto& b) { return std::abs(a[col]) < std::abs(b[col]); });
-        std::swap(rows[col], *pivot);
-        const f64 divisor = rows[col][col];
-        if (!std::isfinite(divisor) || std::abs(divisor) < 1e-10) {
-            return std::nullopt;
-        }
-        for (f64& value : rows[col]) {
-            value /= divisor;
-        }
-        for (size_t row = 0; row < 4; ++row) {
-            if (row == col) {
-                continue;
-            }
-            const f64 scale = rows[row][col];
-            for (size_t i = 0; i < 8; ++i) {
-                rows[row][i] -= scale * rows[col][i];
-            }
-        }
-    }
-    Matrix result{};
-    for (size_t row = 0; row < 4; ++row) {
-        for (size_t col = 0; col < 4; ++col) {
-            f64 value{};
-            for (size_t i = 0; i < 4; ++i) {
-                value += previous[row * 4 + i] * rows[i][col + 4];
-            }
-            result[row * 4 + col] = static_cast<f32>(value);
-        }
-    }
-    if (!std::ranges::all_of(result, [](f32 value) { return std::isfinite(value); })) {
-        return std::nullopt;
-    }
-    return result;
-}
+using Matrix = VideoCommon::OcarinaCameraMatrix;
 
 constexpr VkFormat MOTION_FORMAT = VK_FORMAT_R16G16_SFLOAT;
 constexpr std::array BINDINGS{
@@ -945,11 +902,14 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
     if (state.last_frame == frame || state.Failed()) {
         return false;
     }
-    const auto transform = ClipToPreviousClip(current, previous);
+    const auto motion = VideoCommon::SelectOcarinaHistoryMotion(
+        current, previous, state.last_view_projection, state.last_frame, frame);
     const f32 projection_y = std::hypot(current[4], current[5], current[6]);
-    if (!transform || !std::isfinite(projection_y) || projection_y < 0.01f) {
+    if (!motion || !std::isfinite(projection_y) || projection_y < 0.01f) {
         return false;
     }
+    const bool reset = motion->reset;
+    const Matrix& history_camera = reset ? previous : state.last_view_projection;
     state.scheduler.GetMasterSemaphore().Refresh();
     const auto slot = std::ranges::find_if(state.slots, [&](const auto& entry) {
         return !entry || state.scheduler.IsFree(entry->tick);
@@ -963,7 +923,7 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
     auto& resources = **slot;
     const VkSampler sampler = state.PointSampler();
     const ActorTransforms actor_transforms{
-        current, previous, mesh.current_origin, mesh.previous_origin,
+        current, history_camera, mesh.current_origin, mesh.previous_origin,
         {static_cast<f32>(extent.width), static_cast<f32>(extent.height)}, jitter,
     };
     // Without Link's pose (dialogue, cutscenes, first person) the motion comes from the camera alone.
@@ -981,7 +941,7 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
     state.queue.AddSampledImage(depth, sampler);
     state.queue.AddImage(*resources.motion_view);
     resources.tick = state.scheduler.CurrentTick();
-    state.motion_pass.Record(state.scheduler, state.queue.UpdateData(), {*transform, jitter},
+    state.motion_pass.Record(state.scheduler, state.queue.UpdateData(), {motion->transform, jitter},
                              *resources.motion, extent, resources.overlay.get());
     state.queue.Acquire(state.scheduler, 2);
     state.queue.AddSampledImage(color, sampler);
@@ -1007,9 +967,6 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
         bias_image = *effects.bias;
     }
 
-    const bool reset = !state.last_frame || frame != *state.last_frame + 1 ||
-                       !std::ranges::equal(previous, state.last_view_projection,
-                                           [](f32 a, f32 b) { return std::abs(a - b) < 0.001f; });
 #ifdef EGLANTINE_NVIDIA_DLSS
     if (state.dlss && !state.dlss->Upscale({
             .color = {*resources.color_view, *resources.color, LIVE_COLOR_FORMAT, COLOR_RANGE,
@@ -1026,7 +983,7 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
             .color_hdr = 0,
             .depth_size = depth_extent,
             .camera = NvidiaDlssUpscaler::Inputs::Camera{
-                .reproject = *transform, .view_projection = current, .flip_y = true},
+                .reproject = motion->transform, .view_projection = current, .flip_y = true},
         })) {
         state.scheduler.InvalidateState();
         return false;

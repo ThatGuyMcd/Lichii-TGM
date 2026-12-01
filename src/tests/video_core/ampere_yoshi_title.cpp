@@ -148,6 +148,28 @@ TEST_CASE("Yoshi one-dimensional surfaces retain masks and strong stores",
              (u64{1} << 33) | (u64{250} << 39)));
 }
 
+TEST_CASE("Ampere direct image loads protect scratch and uniform destinations",
+          "[video_core][ampere][ampere_surface_order]") {
+    for (const u32 dimension : {3U, 4U, 5U}) {
+        CAPTURE(dimension);
+        auto load = Surface(0xb97, dimension, 0x001e0000U);
+        Set(load, 72, 4, 15);
+        Set(load, 16, 8, 244);
+        const auto scratch_overlap = LowerToMaxwell(std::array{load, Exit});
+        CHECK(scratch_overlap.error == "native formatted surface load mode");
+        Set(load, 16, 8, 240);
+        CHECK(LowerToMaxwell(std::array{load, Exit}));
+
+        // Three high uniform shadows make R213 the first reserved register.
+        Set(load, 72, 4, 3);
+        Set(load, 16, 8, 212);
+        const auto uniform_overlap = LowerToMaxwellWith(std::array{Popcount, load, Exit}, 3);
+        CHECK(uniform_overlap.error == "native formatted surface load mode");
+        Set(load, 16, 8, 210);
+        CHECK(LowerToMaxwellWith(std::array{Popcount, load, Exit}, 3));
+    }
+}
+
 TEST_CASE("Yoshi surface atomics match Maxwell bound U32 operation fields",
           "[video_core][ampere][yoshi]") {
     for (const u32 dimension : {0U, 1U, 3U, 4U, 5U}) {

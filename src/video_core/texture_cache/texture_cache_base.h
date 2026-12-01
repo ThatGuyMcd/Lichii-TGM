@@ -416,7 +416,7 @@ public:
 
     /// Update bound render targets and upload memory if necessary
     /// @param is_clear True when the render targets are being used for clears
-    void UpdateRenderTargets(bool is_clear);
+    void UpdateRenderTargets(bool is_clear, u32 clear_layers = 0);
 
     /// Find a framebuffer with the currently bound render targets
     /// UpdateRenderTargets should be called before this
@@ -618,7 +618,8 @@ private:
     void InvalidatePaddedDepthTargetForResolution();
 
     /// Find or create a view for a render target with the given image parameters
-    [[nodiscard]] ImageViewId FindRenderTargetView(const ImageInfo& info, GPUVAddr gpu_addr);
+    [[nodiscard]] ImageViewId FindRenderTargetView(const ImageInfo& info, GPUVAddr gpu_addr,
+                                                    u32 slot);
 
     /// Iterates over all the images in a region calling func
     template <typename Func>
@@ -688,7 +689,10 @@ private:
         ImageId, const ImageViewInfo& view_info);
 
     /// Returns true if the current clear parameters clear the whole image of a given image view
-    [[nodiscard]] bool IsFullClear(ImageViewId id);
+    [[nodiscard]] bool IsFullClear(ImageViewId id, u32 slot);
+
+    /// Whether the current clear writes the first layer and every channel or aspect of the target.
+    [[nodiscard]] bool ClearWritesTarget(PixelFormat format, GPUVAddr gpu_addr, u32 slot) const;
 
     /// Returns true if the current clear's render area and scissor cover a width x height image
     [[nodiscard]] bool ClearCovers(u32 width, u32 height) const;
@@ -764,6 +768,9 @@ private:
     /// True while a clear binds its render targets (UpdateRenderTargets(true)), so JoinImages can
     /// skip the upload of a new target the clear overwrites whole.
     bool clearing_render_targets = false;
+    u32 clear_layer_count = 0;
+    /// The attachment being looked up. Joins outside that lookup cannot assume a full clear.
+    std::optional<u32> clear_target_slot;
     bool is_rescaling = false;
     // A padded descriptor must be reconsidered when the surface clip changes.
     bool depth_target_padded = false;

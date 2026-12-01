@@ -514,7 +514,8 @@ set(PADDED_DEPTH_BODIES
     "${CMAKE_CURRENT_BINARY_DIR}/padded_depth_lookup.inc"
     "${CMAKE_CURRENT_BINARY_DIR}/padded_depth_refresh.inc"
     "${CMAKE_CURRENT_BINARY_DIR}/padded_depth_invalidation.inc"
-    "${CMAKE_CURRENT_BINARY_DIR}/padded_depth_presence.inc")
+    "${CMAKE_CURRENT_BINARY_DIR}/padded_depth_presence.inc"
+    "${CMAKE_CURRENT_BINARY_DIR}/texture_clear_targets.inc")
 add_custom_command(OUTPUT ${PADDED_DEPTH_BODIES}
     COMMAND "${Python3_EXECUTABLE}" -I
         "${CMAKE_CURRENT_SOURCE_DIR}/video_core/padded_depth_source.py"
@@ -523,8 +524,9 @@ add_custom_command(OUTPUT ${PADDED_DEPTH_BODIES}
     DEPENDS video_core/padded_depth_source.py
         "${PROJECT_SOURCE_DIR}/src/video_core/texture_cache/texture_cache.h"
     VERBATIM)
-target_sources(tests PRIVATE ${PADDED_DEPTH_BODIES})
+target_sources(tests PRIVATE video_core/texture_clear_targets.cpp ${PADDED_DEPTH_BODIES})
 add_test(NAME padded_depth_cache COMMAND tests "[padded_depth_cache]")
+add_test(NAME texture_clear_targets COMMAND tests "[texture_clear_targets]")
 
 set(OOT_EFFECTS_VIEW_DIR "${CMAKE_CURRENT_BINARY_DIR}/oot-effects-view")
 set(OOT_EFFECTS_VIEW_BODIES

@@ -1545,24 +1545,30 @@ bool TextureCache<P>::RescaleRenderTargets() {
 }
 
 template <class P>
-void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
+void TextureCache<P>::UpdateRenderTargets(bool is_clear, u32 clear_layers) {
     using namespace VideoCommon::Dirty;
     struct ClearingScope {
         bool& flag;
+        u32& layers;
         ~ClearingScope() {
             flag = false;
+            layers = 0;
         }
-    } clearing_scope{clearing_render_targets};
+    } clearing_scope{clearing_render_targets, clear_layer_count};
     clearing_render_targets = is_clear;
+    clear_layer_count = is_clear ? clear_layers : 0;
     InvalidatePaddedDepthTargetForResolution();
     auto& flags = maxwell3d->dirty.flags;
-    if (!flags[Dirty::RenderTargets]) {
-        for (size_t index = 0; index < NUM_RT; ++index) {
-            ImageViewId& color_buffer_id = render_targets.color_buffer_ids[index];
-            PrepareImageView(color_buffer_id, true, is_clear && IsFullClear(color_buffer_id));
+    const auto prepare_targets = [&] {
+        for (u32 index = 0; index < NUM_RT; ++index) {
+            const ImageViewId id = render_targets.color_buffer_ids[index];
+            PrepareImageView(id, true, is_clear && IsFullClear(id, index));
         }
-        const ImageViewId depth_buffer_id = render_targets.depth_buffer_id;
-        PrepareImageView(depth_buffer_id, true, is_clear && IsFullClear(depth_buffer_id));
+        const ImageViewId id = render_targets.depth_buffer_id;
+        PrepareImageView(id, true, is_clear && IsFullClear(id, NUM_RT));
+    };
+    if (!flags[Dirty::RenderTargets]) {
+        prepare_targets();
         return;
     }
 
@@ -1574,13 +1580,8 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
         is_rescaling = rescaled;
     }
 
-    for (size_t index = 0; index < NUM_RT; ++index) {
-        ImageViewId& color_buffer_id = render_targets.color_buffer_ids[index];
-        PrepareImageView(color_buffer_id, true, is_clear && IsFullClear(color_buffer_id));
-    }
+    prepare_targets();
     const ImageViewId depth_buffer_id = render_targets.depth_buffer_id;
-
-    PrepareImageView(depth_buffer_id, true, is_clear && IsFullClear(depth_buffer_id));
 
     rt_active_mask = 0;
     rt_image_id = {};
@@ -3945,14 +3946,13 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
     // image) needs no upload from guest memory first: Ocarina of Time creates ~4 such targets a
     // frame outdoors, and uploading them was ~15% of the GPU back thread.
     const auto overwritten_by_clear = [&] {
-        if (!clearing_render_targets || !join_copies_to_do.empty() ||
+        if (!clearing_render_targets || !clear_target_slot || !join_copies_to_do.empty() ||
             new_info.type != ImageType::e2D || new_info.resources.levels != 1 ||
             new_info.resources.layers != 1 || new_info.num_samples != 1) {
             return false;
         }
         const auto& regs = maxwell3d->regs;
-        const auto& surface = regs.clear_surface;
-        if (surface.layer != 0) {
+        if (!ClearWritesTarget(new_info.format, gpu_addr, *clear_target_slot)) {
             return false;
         }
         const u32 width = new_info.size.width;
@@ -3972,25 +3972,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
             (regs.zeta_size.width < width || regs.zeta_size.height < height)) {
             return false;
         }
-        const bool is_depth_target = regs.zeta_enable && regs.zeta.Address() == gpu_addr;
-        const bool full_stencil = surface.S && regs.stencil_front_mask == 0xFF;
-        switch (VideoCore::Surface::GetFormatType(new_info.format)) {
-        case VideoCore::Surface::SurfaceType::ColorTexture: {
-            // OpenGL clears draw buffer RT, which writes target rt_control.Map(RT).
-            const u32 index = surface.RT;
-            return surface.R && surface.G && surface.B && surface.A && index < NUM_RT &&
-                   index < regs.rt_control.count && regs.rt_control.Map(index) == index &&
-                   regs.rt[index].Address() == gpu_addr;
-        }
-        case VideoCore::Surface::SurfaceType::Depth:
-            return is_depth_target && surface.Z;
-        case VideoCore::Surface::SurfaceType::Stencil:
-            return is_depth_target && full_stencil;
-        case VideoCore::Surface::SurfaceType::DepthStencil:
-            return is_depth_target && surface.Z && full_stencil;
-        default:
-            return false;
-        }
+        return true;
     };
     std::ranges::sort(join_copies_to_do, [this](const JoinCopy& lhs, const JoinCopy& rhs) {
         const ImageBase& lhs_image = slot_images[lhs.id];
@@ -4348,7 +4330,7 @@ ImageViewId TextureCache<P>::FindColorBuffer(size_t index) {
         return ImageViewId{};
     }
     const ImageInfo info(regs.rt[index], regs.anti_alias_samples_mode);
-    return FindRenderTargetView(info, gpu_addr);
+    return FindRenderTargetView(info, gpu_addr, static_cast<u32>(index));
 }
 
 template <class P>
@@ -4364,7 +4346,7 @@ ImageViewId TextureCache<P>::FindDepthBuffer() {
     }
     ImageInfo info(regs.zeta, regs.zeta_size, regs.anti_alias_samples_mode);
     info = NarrowPaddedDepthTarget(info, gpu_addr);
-    return FindRenderTargetView(info, gpu_addr);
+    return FindRenderTargetView(info, gpu_addr, NUM_RT);
 }
 
 template <class P>
@@ -4445,7 +4427,8 @@ ImageInfo TextureCache<P>::NarrowPaddedDepthTarget(const ImageInfo& info, GPUVAd
 }
 
 template <class P>
-ImageViewId TextureCache<P>::FindRenderTargetView(const ImageInfo& info, GPUVAddr gpu_addr) {
+ImageViewId TextureCache<P>::FindRenderTargetView(const ImageInfo& info, GPUVAddr gpu_addr,
+                                                 u32 slot) {
     static constexpr u32 MaxRenderTargetSize = 32768;
     static constexpr s32 MaxRenderTargetLayers = 2048;
     if (info.size.width == 0 || info.size.height == 0 || info.size.width > MaxRenderTargetSize ||
@@ -4458,7 +4441,13 @@ ImageViewId TextureCache<P>::FindRenderTargetView(const ImageInfo& info, GPUVAdd
     bool delete_state = has_deleted_images;
     do {
         has_deleted_images = false;
-        image_id = FindOrInsertImage(info, gpu_addr);
+        if (clearing_render_targets) {
+            const auto previous_slot = std::exchange(clear_target_slot, slot);
+            SCOPE_EXIT { clear_target_slot = previous_slot; };
+            image_id = FindOrInsertImage(info, gpu_addr);
+        } else {
+            image_id = FindOrInsertImage(info, gpu_addr);
+        }
         delete_state |= has_deleted_images;
     } while (has_deleted_images);
     has_deleted_images = delete_state;
@@ -5408,19 +5397,48 @@ std::pair<FramebufferId, ImageViewId> TextureCache<P>::RenderTargetFromImage(
 }
 
 template <class P>
-bool TextureCache<P>::IsFullClear(ImageViewId id) {
+bool TextureCache<P>::IsFullClear(ImageViewId id, u32 slot) {
     if (!id) {
         return true;
     }
     const ImageViewBase& image_view = slot_image_views[id];
     const ImageBase& image = slot_images[image_view.image_id];
     const Extent3D size = image_view.size;
-    if (image.info.resources.levels > 1 || image.info.resources.layers > 1) {
-        // Images with multiple resources can't be cleared in a single call
+    if (image.info.resources.levels != 1 || image.info.resources.layers != 1 ||
+        image.info.type == ImageType::e3D || image_view.gpu_addr != image.gpu_addr) {
         return false;
     }
-    // Make sure the clear covers all texels in the subresource
-    return ClearCovers(size.width, size.height);
+    return ClearCovers(size.width, size.height) &&
+           ClearWritesTarget(image.info.format, image_view.gpu_addr, slot);
+}
+
+template <class P>
+bool TextureCache<P>::ClearWritesTarget(PixelFormat format, GPUVAddr gpu_addr, u32 slot) const {
+    const auto& regs = maxwell3d->regs;
+    const auto& surface = regs.clear_surface;
+    if (clear_layer_count == 0 || surface.layer != 0 || gpu_addr == 0) {
+        return false;
+    }
+    const bool depth_target = slot == NUM_RT && regs.zeta_enable && regs.zeta.Address() == gpu_addr;
+    const bool full_stencil = surface.S && (regs.stencil_front_mask & 0xFF) == 0xFF;
+    switch (GetFormatType(format)) {
+    case SurfaceType::ColorTexture: {
+        const u32 index = surface.RT;
+        // Vulkan names the attachment directly. OpenGL follows the draw-buffer map.
+        return surface.R && surface.G && surface.B && surface.A && slot == index &&
+               index < NUM_RT && index < regs.rt_control.count &&
+               regs.rt_control.Map(index) == index && regs.rt[index].Address() == gpu_addr &&
+               regs.rt[index].format != Tegra::RenderTargetFormat::NONE;
+    }
+    case SurfaceType::Depth:
+        return depth_target && surface.Z;
+    case SurfaceType::Stencil:
+        return depth_target && full_stencil;
+    case SurfaceType::DepthStencil:
+        return depth_target && surface.Z && full_stencil;
+    default:
+        return false;
+    }
 }
 
 template <class P>

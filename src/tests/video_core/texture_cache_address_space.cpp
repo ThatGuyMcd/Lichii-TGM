@@ -280,7 +280,7 @@ struct TextureCacheTestAccess {
             return cache.NarrowPaddedDepthTarget(info, gpu);
         };
 #endif
-        const auto FindRenderTargetView = [&](const ImageInfo& info, GPUVAddr gpu) {
+        const auto FindRenderTargetView = [&](const ImageInfo& info, GPUVAddr gpu, u32) {
             requested = info;
             if (!allocate) return ImageViewId{};
             auto image = cache.FindImage(info, gpu, RelaxedOptions{});

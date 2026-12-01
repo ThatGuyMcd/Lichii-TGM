@@ -38,6 +38,7 @@
 
 #include "qt_common/game_list/game_list_p.h"
 
+#include "qt_common/game_list/control_metadata.h"
 #include "qt_common/game_list/model.h"
 #include "qt_common/game_list/discovery.h"
 #include "qt_common/game_list/worker.h"
@@ -130,7 +131,7 @@ void GetMetadataFromControlNCA(const FileSys::PatchManager& patch_manager, const
     std::tie(icon, name) = GetGameListCachedObject(
         fmt::format("{:016X}", patch_manager.GetTitleID()), {}, [&patch_manager, &nca] {
             const auto [nacp, icon_f] = patch_manager.ParseControlNCA(nca);
-            return std::make_pair(icon_f->ReadAllBytes(), nacp->GetApplicationName());
+            return QtCommon::ReadGameListControlMetadata(nacp.get(), icon_f);
         });
 }
 

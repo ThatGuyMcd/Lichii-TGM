@@ -7,6 +7,7 @@
 add_executable(tests
     core/kernel_core_fibers.cpp
     core/filesystem_buffer_bounds.cpp
+    frontend_common/game_list_control_metadata.cpp
     core/album_png.cpp
     core/window_system.cpp
     video_core/maxwell_fmz.cpp
@@ -645,6 +646,7 @@ add_test(NAME host1x_video_close COMMAND tests "[host1x_video_close]")
 set_tests_properties(host1x_video_close PROPERTIES TIMEOUT 30)
 add_test(NAME filesystem_buffer_bounds COMMAND tests "[filesystem_buffer_bounds]")
 add_test(NAME filesystem_write_result COMMAND tests "[filesystem_write_result]")
+add_test(NAME game_list_control_metadata COMMAND tests "[game_list_control_metadata]")
 add_test(NAME legacy_compute_capture COMMAND tests "[legacy_compute_capture]")
 add_test(NAME ocarina_camera_history COMMAND tests "[ocarina]")
 add_test(NAME album_png COMMAND tests "[album_png]")

@@ -31,6 +31,7 @@
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
+#include "video_core/renderer_vulkan/vk_color_blend_formats.h"
 #include "video_core/renderer_vulkan/retained_spirv.h"
 #include "video_core/renderer_vulkan/vk_frame_dump.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
@@ -2531,8 +2532,9 @@ void GraphicsPipeline::FillStates(PipelineStates& s) const {
             write_mask |= mask[i] ? mask_table[i] : 0;
         }
         write_mask &= ColorOutputMask(index);
+        const auto format = static_cast<Tegra::RenderTargetFormat>(key.state.color_formats[index]);
         cb_attachments.push_back({
-            .blendEnable = blend.enable != 0,
+            .blendEnable = blend.enable != 0 && !IsIntegerColorTarget(format),
             .srcColorBlendFactor = MaxwellToVK::BlendFactor(blend.SourceRGBFactor()),
             .dstColorBlendFactor = MaxwellToVK::BlendFactor(blend.DestRGBFactor()),
             .colorBlendOp = MaxwellToVK::BlendEquation(blend.EquationRGB()),

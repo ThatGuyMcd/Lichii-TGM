@@ -11,6 +11,7 @@ add_executable(tests
     core/album_png.cpp
     core/window_system.cpp
     video_core/maxwell_fmz.cpp
+    video_core/vulkan_color_blend_formats.cpp
     video_core/astc_bcn_batches.cpp
     video_core/astc_decompress.cpp
     core/orphaned_profiles.cpp
@@ -648,6 +649,7 @@ add_test(NAME filesystem_buffer_bounds COMMAND tests "[filesystem_buffer_bounds]
 add_test(NAME filesystem_write_result COMMAND tests "[filesystem_write_result]")
 add_test(NAME game_list_control_metadata COMMAND tests "[game_list_control_metadata]")
 add_test(NAME legacy_compute_capture COMMAND tests "[legacy_compute_capture]")
+add_test(NAME vulkan_color_blend_formats COMMAND tests "[vulkan_color_blend_formats]")
 add_test(NAME ocarina_camera_history COMMAND tests "[ocarina]")
 add_test(NAME album_png COMMAND tests "[album_png]")
 add_test(NAME window_system_exit COMMAND tests "[window_system_exit]")

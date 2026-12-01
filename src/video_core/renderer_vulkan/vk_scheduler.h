@@ -273,14 +273,16 @@ public:
     }
 
     /// Send work to a separate thread; `location` labels it in EDEN_DKB_FRAME_TRACE's gpu_site log.
+    /// If supplied, `recorded` is set once the command is inserted, before recording diagnostics.
     template <typename T>
         requires std::is_invocable_v<T, vk::CommandBuffer>
-    void Record(T&& c, std::source_location location = std::source_location::current()) {
+    void Record(T&& c, std::source_location location = std::source_location::current(),
+                bool* recorded = nullptr) {
         RecordAs(
             [command = std::move(c)](vk::CommandBuffer cmdbuf, vk::CommandBuffer) {
                 command(cmdbuf);
             },
-            location, RecordSite::Own, 0);
+            location, RecordSite::Own, 0, recorded);
     }
 
     /// Whether anything was recorded since the last Flush or Finish, or waits to be: batched
@@ -505,7 +507,8 @@ private:
     };
 
     template <typename T>
-    void RecordAs(T&& command, std::source_location location, RecordSite::Role role, u8 flags) {
+    void RecordAs(T&& command, std::source_location location, RecordSite::Role role, u8 flags,
+                  bool* recorded = nullptr) {
         if (VideoCommon::GpuSplit::check_owner) [[unlikely]] {
             VideoCommon::GpuSplit::CheckOwner("Scheduler::Record");
         }
@@ -520,6 +523,9 @@ private:
         if (!chunk->Record(command)) {
             DispatchWork();
             (void)chunk->Record(command);
+        }
+        if (recorded) {
+            *recorded = true;
         }
         if (record_sites) [[unlikely]] {
             chunk->NoteSite({location.file_name(), location.function_name(), location.line(), role,

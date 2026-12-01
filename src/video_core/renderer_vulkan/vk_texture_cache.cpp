@@ -3552,12 +3552,12 @@ void Image::UploadMemory(VkBuffer buffer, VkDeviceSize offset,
     const VkBuffer src_buffer = buffer;
     const VkImage vk_image = *original_image;
     const VkImageAspectFlags vk_aspect_mask = aspect_mask;
-    const bool was_initialized = std::exchange(initialized, true);
+    const bool was_initialized = initialized;
 
     scheduler->Record([src_buffer, vk_image, vk_aspect_mask, was_initialized,
                        vk_copies](vk::CommandBuffer cmdbuf) {
         CopyBufferToImage(cmdbuf, src_buffer, vk_image, vk_aspect_mask, was_initialized, vk_copies);
-    });
+    }, std::source_location::current(), &initialized);
 
     if (is_rescaled) {
         ScaleUp();
@@ -4092,7 +4092,7 @@ bool Image::BindZeroBlock() {
 void Image::ClearTiles() {
     scheduler->RequestOutsideRenderPassOperationContext();
     const VkImage vk_image = *original_image;
-    const bool was_initialized = std::exchange(initialized, true);
+    const bool was_initialized = initialized;
     scheduler->Record([vk_image, was_initialized](vk::CommandBuffer cmdbuf) {
         static constexpr VkImageSubresourceRange range{
             .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
@@ -4135,7 +4135,7 @@ void Image::ClearTiles() {
                                range);
         cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
                                to_general);
-    });
+    }, std::source_location::current(), &initialized);
 }
 
 bool Image::BackTilesWhole() {
@@ -5732,7 +5732,7 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
 }
 
 void TextureCacheRuntime::TransitionImageLayout(Image& image) {
-    if (!image.ExchangeInitialization()) {
+    if (!image.initialized) {
         VkImageMemoryBarrier barrier{
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
             .pNext = nullptr,
@@ -5755,7 +5755,7 @@ void TextureCacheRuntime::TransitionImageLayout(Image& image) {
         scheduler.Record([barrier](vk::CommandBuffer cmdbuf) {
             cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE,
                                    vk::PIPELINE_STAGE_GRAPHICS_COMPUTE, 0, barrier);
-        });
+        }, std::source_location::current(), &image.initialized);
     }
 }
 

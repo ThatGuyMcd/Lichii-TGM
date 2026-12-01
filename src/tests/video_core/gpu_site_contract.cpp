@@ -2,6 +2,7 @@
 
 #include <array>
 #include <iostream>
+#include <new>
 #include <source_location>
 #include <stdexcept>
 #include <string>
@@ -92,16 +93,24 @@ struct Chunk {
     bool full{};
     std::vector<int> commands;
     std::vector<RecordSite> sites;
+    bool fail_record{};
+    bool fail_note{};
     bool Record(const int& command) {
         events.push_back("record");
         if (full) {
             return false;
+        }
+        if (fail_record) {
+            throw std::bad_alloc{};
         }
         commands.push_back(command);
         return true;
     }
     void NoteSite(RecordSite site) {
         events.push_back("note");
+        if (fail_note) {
+            throw std::bad_alloc{};
+        }
         sites.push_back(site);
     }
 };
@@ -134,6 +143,44 @@ struct Fixture {
     void DispatchWork() { events.push_back("dispatch"); chunk = &second; }
 #include "gpu_site_record.inc"
 };
+
+void ExerciseRecordingAcknowledgement() {
+    enum class Failure { None, BeforeRecord, AfterRecord };
+    for (const bool initialized_before : {false, true}) {
+        for (const bool rollover : {false, true}) {
+            for (const auto failure : {Failure::None, Failure::BeforeRecord, Failure::AfterRecord}) {
+                Fixture fixture;
+                fixture.first.full = rollover;
+                Chunk& destination = rollover ? fixture.second : fixture.first;
+                destination.fail_record = failure == Failure::BeforeRecord;
+                destination.fail_note = failure == Failure::AfterRecord;
+                fixture.record_sites = true;
+                bool initialized = initialized_before;
+                bool threw = false;
+                const int old_layout = initialized ? 1 : 0;
+                try {
+                    fixture.RecordAs(old_layout, std::source_location::current(),
+                                     RecordSite::Role::Work, 0, &initialized);
+                } catch (const std::bad_alloc&) {
+                    threw = true;
+                }
+                const bool recorded = failure != Failure::BeforeRecord;
+                Check(threw == (failure != Failure::None), "Injected allocation failure propagated");
+                Check(initialized == (initialized_before || recorded),
+                      "Initialization changes only when the command is recorded");
+                Check(destination.commands == (recorded ? std::vector{old_layout} : std::vector<int>{}),
+                      "The command captures the layout before recording");
+                if (!recorded) {
+                    destination.fail_record = false;
+                    fixture.RecordAs(initialized ? 1 : 0, std::source_location::current(),
+                                     RecordSite::Role::Work, 0, &initialized);
+                    Check(initialized && destination.commands == std::vector{old_layout},
+                          "Retry uses the previous layout and then acknowledges its command");
+                }
+            }
+        }
+    }
+}
 
 void Exercise(bool frame, bool sites) {
     Fixture fixture;
@@ -201,6 +248,7 @@ void Exercise(bool frame, bool sites) {
 int main(int argc, char** argv) {
     if (argc != 3) return 2;
     Exercise(std::string{argv[1]} == "1", std::string{argv[2]} == "1");
+    ExerciseRecordingAcknowledgement();
     std::cout << (failures ? "FAIL" : "PASS") << " gpu-site orchestration: " << checks
               << " checks, " << failures << " failures\n";
     return failures ? 1 : 0;

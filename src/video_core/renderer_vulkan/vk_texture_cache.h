@@ -572,11 +572,6 @@ public:
         return original_image.GetMemoryBlock();
     }
 
-    /// Returns true when the image is already initialized and mark it as initialized
-    [[nodiscard]] bool ExchangeInitialization() noexcept {
-        return std::exchange(initialized, true);
-    }
-
     VkImageView StorageImageView(s32 level) noexcept;
 
     /// A storage view of one layer of a host level (decoding only some layers of an array).
@@ -624,6 +619,8 @@ public:
     u64 allocation_tick;
 
     friend class BlockLinearUnswizzle3DPass;
+    friend class ASTCDecoderPass;
+    friend class TextureCacheRuntime;
 
 private:
     bool BlitScaleHelper(bool scale_up);

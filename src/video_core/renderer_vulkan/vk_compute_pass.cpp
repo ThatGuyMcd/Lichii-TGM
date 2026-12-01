@@ -729,10 +729,11 @@ void ASTCDecoderPass::Assemble(Image& image, const StagingBufferRef& map,
     const Target target{
         .image = image.Handle(),
         .aspect_mask = image.AspectMask(),
-        .initialized = image.ExchangeInitialization(),
+        .initialized = image.initialized,
         .level_view = [&image](s32 host_level) { return image.StorageImageView(host_level); },
         .wait = true,
         .levels = image.HostMipLevels(),
+        .layout_recorded = &image.initialized,
     };
     AssembleInto(image.info, image.host_level_offset, image.guest_size_bytes, target, map,
                  swizzles);
@@ -744,7 +745,7 @@ void ASTCDecoderPass::AssembleLayers(Image& image, const StagingBufferRef& map,
     const Target target{
         .image = image.Handle(),
         .aspect_mask = image.AspectMask(),
-        .initialized = image.ExchangeInitialization(),
+        .initialized = image.initialized,
         .level_view = [&image](s32 host_level) { return image.StorageImageView(host_level); },
         .wait = true,
         .layers = layers,
@@ -753,6 +754,7 @@ void ASTCDecoderPass::AssembleLayers(Image& image, const StagingBufferRef& map,
                 return image.StorageImageLayerView(host_level, layer);
             },
         .levels = image.HostMipLevels(),
+        .layout_recorded = &image.initialized,
     };
     AssembleInto(image.info, image.host_level_offset, image.guest_size_bytes, target, map,
                  swizzles);
@@ -797,7 +799,7 @@ void ASTCDecoderPass::AssembleInto(const VideoCommon::ImageInfo& info, u32 skip,
                               : VkPipelineStageFlags(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT),
                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, image_barrier);
         cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, vk_pipeline);
-    });
+    }, std::source_location::current(), target.layout_recorded);
     // With trimmed host levels the input holds each layer's mip chain from host_level_offset on
     // (see TextureCache::UploadImageContents), so its layer stride is that tail's size.
     const u32 input_layer_stride =

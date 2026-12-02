@@ -102,16 +102,23 @@ public:
     }
 
     void SignalFence(std::function<void()>&& func) {
+        SignalFenceImpl(std::move(func), false);
+    }
+
+private:
+    void SignalFenceImpl(std::function<void()>&& func, bool forced_wait) {
         Nx2Profile::Scope profile_scope{Nx2Profile::Zone::Fence};
         // A fence that writes a fence-flagged query report is never skipped as empty: a skipped
         // fence runs its operation at once, before the host GPU has run the work the report
         // follows, and Ocarina of Time then reads a wrong report (white flashes on leaves and walls
         // at low GPU accuracy).
-        const bool delay_fence = VideoCore::g_signaling_query_report_fence ||
-                                 (Settings::IsGPUFenceBehaviorDefault()
-                                      ? Settings::IsGPULevelHigh()
-                                      : Settings::IsGPUFenceBehaviorBalanced() ||
-                                            Settings::IsGPUFenceBehaviorAccurate());
+        const bool delay_by_policy = VideoCore::g_signaling_query_report_fence ||
+                                     (Settings::IsGPUFenceBehaviorDefault()
+                                          ? Settings::IsGPULevelHigh()
+                                          : Settings::IsGPUFenceBehaviorBalanced() ||
+                                                Settings::IsGPUFenceBehaviorAccurate());
+        // A forced wait must wake from its position in the retirement queue.
+        const bool delay_fence = forced_wait || delay_by_policy;
         if constexpr (!can_async_check) {
             TryReleasePendingFences<false>();
         }
@@ -162,12 +169,13 @@ public:
                 cv.notify_all();
             }
         }
-        if (delay_fence) {
+        if (delay_by_policy) {
             SubmitDeferredWork();
         }
         rasterizer.InvalidateGPUCache();
     }
 
+public:
     void SignalSyncPoint(u32 value) {
         // The id comes from a command list (the 3D engine's sync method, the puller's fence
         // action). Past the syncpoint table, the increment would walk memory after it as an
@@ -196,7 +204,7 @@ public:
                 wait_finished.store(true, std::memory_order_relaxed);
                 wait_cv.notify_all();
             });
-            SignalFence(std::move(func));
+            SignalFenceImpl(std::move(func), true);
             // The fence's commands can be held back by a deferred flush that only this thread
             // submits. The fencing thread waits for that submission before releasing the fence,
             // so waiting here without submitting deadlocks (Ocarina of Time entering gameplay).

@@ -64,6 +64,11 @@ struct ShutdownProbe {
     std::atomic<bool> wait_returned_live{};
 };
 
+struct RetirementGate {
+    std::promise<void> entered_wait;
+    std::shared_future<void> release;
+};
+
 struct Submission {
     std::mutex mutex;
     std::condition_variable cv;
@@ -72,6 +77,7 @@ struct Submission {
     bool wrong_owner{};
     const std::thread::id owner = std::this_thread::get_id();
     ShutdownProbe* shutdown_probe{};
+    RetirementGate* retirement_gate{};
 };
 
 struct BatchOutput {
@@ -127,6 +133,12 @@ protected:
     }
 
     void WaitFence(std::shared_ptr<Fence>& fence) override {
+        if (auto* gate = submission.retirement_gate; gate && fence->tick == 1) {
+            gate->entered_wait.set_value();
+            if (gate->release.wait_for(std::chrono::seconds{5}) != std::future_status::ready) {
+                submission.timed_out.store(true);
+            }
+        }
         std::unique_lock lock{submission.mutex};
         if (auto* probe = submission.shutdown_probe) {
             std::condition_variable_any release;
@@ -277,6 +289,56 @@ TEST_CASE("Immediate fence waits still submit outstanding work", "[video_core][s
         REQUIRE_FALSE(submission.wrong_owner);
     }
     REQUIRE(callback.load());
+}
+
+TEST_CASE("Forced immediate fence waits retire earlier work before returning",
+          "[video_core][split_fence_wait]") {
+    using namespace std::chrono_literals;
+    ScopedSystemTestContext context;
+    Core::System system;
+    Tegra::GPU gpu{system, false, false};
+    Null::RasterizerNull rasterizer{gpu};
+    Cache texture, buffer, query;
+    const auto previous = Settings::values.gpu_fence_behavior.GetValue();
+    SCOPE_EXIT { Settings::values.gpu_fence_behavior.SetValue(previous); };
+    Settings::values.gpu_fence_behavior.SetValue(Settings::GpuFenceBehavior::Immediate);
+
+    std::promise<void> release;
+    RetirementGate gate{{}, release.get_future().share()};
+    Submission submission;
+    submission.retirement_gate = &gate;
+    std::atomic<bool> earlier_retired{};
+    bool ordinary_callback{};
+    bool gate_open{};
+    const auto open_gate = [&] {
+        if (!gate_open) {
+            gate_open = true;
+            release.set_value();
+        }
+    };
+    FenceManager manager{rasterizer, gpu, texture, buffer, query, submission};
+    std::future<bool> waiter;
+    SCOPE_EXIT { open_gate(); };
+
+    manager.SyncOperation([&] { earlier_retired.store(true); });
+    manager.SignalFence([&] { ordinary_callback = true; });
+    REQUIRE(ordinary_callback);
+    REQUIRE(gate.entered_wait.get_future().wait_for(2s) == std::future_status::ready);
+
+    waiter = std::async(std::launch::async, [&] {
+        manager.WaitPendingFences(true);
+        return earlier_retired.load();
+    });
+    {
+        std::unique_lock lock{submission.mutex};
+        REQUIRE(submission.cv.wait_for(lock, 2s, [&] { return submission.submitted == 2; }));
+    }
+    CHECK_FALSE(earlier_retired.load());
+    CHECK(waiter.wait_for(150ms) == std::future_status::timeout);
+    open_gate();
+    REQUIRE(waiter.wait_for(2s) == std::future_status::ready);
+    CHECK(waiter.get());
+    CHECK_FALSE(submission.timed_out.load());
 }
 
 TEST_CASE("Recycled fence operation lists release captures and stop across idle boundaries",

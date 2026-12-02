@@ -45,8 +45,8 @@ TEST_CASE("Circular sink reads the common enable flag and aligned channel slots"
     std::memcpy(&input.circular_buffer, payload.data(), payload.size());
 
     std::array<MemoryPoolInfo, 1> pools{};
-    pools.front().SetCpuAddress(CpuAddr(0x1000), 0x400);
-    pools.front().SetDspAddress(CpuAddr(0x2000));
+    pools.front().SetCpuAddress(AudioCore::CpuAddr{0x1000}, 0x400);
+    pools.front().SetDspAddress(AudioCore::CpuAddr{0x2000});
     const PoolMapper mapper(nullptr, pools, static_cast<u32>(pools.size()), false);
     BehaviorInfo::ErrorInfo error{};
     SinkInfoBase::OutStatus status{};

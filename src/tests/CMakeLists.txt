@@ -7,6 +7,7 @@
 add_executable(tests
     core/kernel_core_fibers.cpp
     core/filesystem_buffer_bounds.cpp
+    audio_core/audio_command_layout.cpp
     frontend_common/game_list_control_metadata.cpp
     core/album_png.cpp
     core/window_system.cpp
@@ -191,6 +192,7 @@ add_executable(tests
     video_core/phi_identity_operand.cpp
     video_core/spirv_frag_depth_d24.cpp
     video_core/mesh_fallback.cpp
+    video_core/mesh_fallback_distribution.cpp
     video_core/multi_range_refresh.cpp
     video_core/command_fetch_order.cpp
     video_core/gpu_written_pages.cpp
@@ -652,6 +654,8 @@ set_tests_properties(host1x_video_close PROPERTIES TIMEOUT 30)
 add_test(NAME filesystem_buffer_bounds COMMAND tests "[filesystem_buffer_bounds]")
 add_test(NAME filesystem_write_result COMMAND tests "[filesystem_write_result]")
 add_test(NAME game_list_control_metadata COMMAND tests "[game_list_control_metadata]")
+add_test(NAME audio_command_layout COMMAND tests "[audio_command_layout]")
+add_test(NAME mesh_arena_demand COMMAND tests "[mesh_arena_demand]")
 add_test(NAME legacy_compute_capture COMMAND tests "[legacy_compute_capture]")
 add_test(NAME vulkan_color_blend_formats COMMAND tests "[vulkan_color_blend_formats]")
 add_test(NAME vulkan_pipeline_maintenance COMMAND tests "[vulkan_pipeline_maintenance]")

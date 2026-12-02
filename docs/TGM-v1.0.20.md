@@ -11,8 +11,8 @@ locations intact.
   large dispatch can't wrap the counter and reuse occupied space. Thanks to
   Zortos and capy-ai[bot].
   [Lichii #2777](https://github.com/zortos293/Lichii/pull/2777)
-- I've made screenshot and frame-dump copies keep their Vulkan resources alive
-  if adding another readback fails. Thanks to Zortos and capy-ai[bot].
+- I've made Vulkan frame captures keep their resources alive if adding another
+  readback fails. Thanks to Zortos and capy-ai[bot].
   [Lichii #2733](https://github.com/zortos293/Lichii/pull/2733)
 - I've made the Vulkan buffer cache keep its existing aliases and in-flight
   copy sources if it runs out of space while retiring them. Thanks to

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <new>
@@ -101,22 +102,30 @@ struct Fixture {
     u32 input_stride_streams{};
 
     Fixture() {
+        using Attribute = Maxwell::VertexAttribute;
+        constexpr u32 constant = decltype(Attribute::constant)::FormatValue(1);
+        constexpr auto buffer = decltype(Attribute::buffer)::FormatValue;
         for (auto& attribute : engine.regs.vertex_attrib_format) {
-            attribute.constant.Assign(1);
+            attribute.hex = constant;
         }
-        engine.regs.vertex_attrib_format[0].constant.Assign(0);
-        engine.regs.vertex_attrib_format[0].buffer.Assign(7);
-        engine.regs.vertex_attrib_format[1].buffer.Assign(6);
-        engine.regs.vertex_attrib_format[2].constant.Assign(0);
-        engine.regs.vertex_attrib_format[2].buffer.Assign(19); // exceeds the host binding limit
-        engine.regs.vertex_streams[7].stride.Assign(60);
+        engine.regs.vertex_attrib_format[0].hex = buffer(7);
+        engine.regs.vertex_attrib_format[1].hex = constant | buffer(6);
+        engine.regs.vertex_attrib_format[2].hex = buffer(19); // exceeds the host binding limit
+        WriteStride(7, 60);
         engine.dirty.flags[Dirty::VertexInput] = true;
     }
 
     void UpdateVertexBuffer(u32) {}
 
+    void WriteStride(u32 slot, u32 stride) {
+        constexpr size_t streams = offsetof(Maxwell, vertex_streams) / sizeof(u32);
+        constexpr size_t words_per_stream = sizeof(Maxwell::VertexStream) / sizeof(u32);
+        engine.regs.reg_array[streams + slot * words_per_stream] =
+            decltype(Maxwell::VertexStream::stride)::FormatValue(stride);
+    }
+
     void RecordStrideOnlyChange(u32 slot, u32 stride) {
-        engine.regs.vertex_streams[slot].stride.Assign(stride);
+        WriteStride(slot, stride);
         engine.dirty.flags[Dirty::VertexBuffers] = true;
         UpdateVertexBuffers(); // Configure consumes the aggregate buffer flag.
         REQUIRE_FALSE(engine.dirty.flags[Dirty::VertexBuffers]);
@@ -151,6 +160,7 @@ TEST_CASE("Unreferenced strides and the EDS binding route need no new vertex inp
     Fixture f;
     SECTION("The generated input uses one stream") {
         f.UpdateVertexInput(f.engine.regs);
+        REQUIRE(f.input_stride_streams == (1U << 7));
         f.RecordStrideOnlyChange(6, 24); // constant attribute
         f.RecordStrideOnlyChange(19, 32); // unsupported binding
         f.RecordStrideOnlyChange(4, 48); // absent attribute

@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <source_location>
 #include <string>
 #include <string_view>
 
@@ -20,6 +21,7 @@
 #include "video_core/nx2_debug_control.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/vk_frame_dump.h"
+#include "video_core/renderer_vulkan/vk_frame_dump_readback.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/texture_cache/formatter.h"
@@ -578,7 +580,6 @@ bool FrameDump::Record(const Target& target, std::string name, std::string tags)
         truncated = true;
         return false;
     }
-    recorded_bytes += size;
     vk::Buffer buffer = memory_allocator.CreateBuffer(
         VkBufferCreateInfo{
             .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -602,8 +603,7 @@ bool FrameDump::Record(const Target& target, std::string name, std::string tags)
         .imageOffset{0, 0, 0},
         .imageExtent{target.width, target.height, target.depth},
     };
-    scheduler.RequestOutsideRenderPassOperationContext();
-    scheduler.Record([image = target.image, destination = *buffer, copy](vk::CommandBuffer cmdbuf) {
+    auto record_copy = [image = target.image, destination = *buffer, copy](vk::CommandBuffer cmdbuf) {
         const VkMemoryBarrier before{
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
@@ -621,10 +621,14 @@ bool FrameDump::Record(const Target& target, std::string name, std::string tags)
         cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
                                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, 0,
                                after);
-    });
-    pending_bytes += size;
-    readbacks.push_back({std::move(buffer), target, std::move(name), std::move(tags)});
-    return true;
+    };
+    // Recording diagnostics can fail after the copy has been queued.
+    return RecordFrameDumpReadback(
+        readbacks, Readback{std::move(buffer), target, std::move(name), std::move(tags)},
+        size, pending_bytes, recorded_bytes, [&](bool& recorded) {
+            scheduler.RequestOutsideRenderPassOperationContext();
+            scheduler.Record(std::move(record_copy), std::source_location::current(), &recorded);
+        });
 }
 
 bool FrameDump::RecordBuffer(VkBuffer source, u32 offset, u32 size, std::string tags) {
@@ -632,7 +636,6 @@ bool FrameDump::RecordBuffer(VkBuffer source, u32 offset, u32 size, std::string 
         truncated = true;
         return false;
     }
-    recorded_bytes += size;
     vk::Buffer buffer = memory_allocator.CreateBuffer(
         VkBufferCreateInfo{
             .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -642,8 +645,7 @@ bool FrameDump::RecordBuffer(VkBuffer source, u32 offset, u32 size, std::string 
         },
         MemoryUsage::Download);
     const VkBufferCopy copy{.srcOffset = offset, .dstOffset = 0, .size = size};
-    scheduler.RequestOutsideRenderPassOperationContext();
-    scheduler.Record([source, destination = *buffer, copy](vk::CommandBuffer cmdbuf) {
+    auto record_copy = [source, destination = *buffer, copy](vk::CommandBuffer cmdbuf) {
         const VkMemoryBarrier before{
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
@@ -661,15 +663,14 @@ bool FrameDump::RecordBuffer(VkBuffer source, u32 offset, u32 size, std::string 
         cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
                                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, 0,
                                after);
-    });
-    pending_bytes += size;
-    readbacks.push_back({.buffer = std::move(buffer),
-                         .target = {},
-                         .name = {},
-                         .tags = std::move(tags),
-                         .raw = true,
-                         .bytes = size});
-    return true;
+    };
+    return RecordFrameDumpReadback(
+        readbacks,
+        Readback{.buffer = std::move(buffer), .tags = std::move(tags), .raw = true, .bytes = size},
+        size, pending_bytes, recorded_bytes, [&](bool& recorded) {
+            scheduler.RequestOutsideRenderPassOperationContext();
+            scheduler.Record(std::move(record_copy), std::source_location::current(), &recorded);
+        });
 }
 
 void FrameDump::DrainIfFull() {

@@ -14,6 +14,7 @@ add_executable(tests
     video_core/maxwell_fmz.cpp
     video_core/vulkan_color_blend_formats.cpp
     video_core/vulkan_pipeline_maintenance.cpp
+    video_core/frame_dump_readback_ownership.cpp
     video_core/astc_bcn_batches.cpp
     video_core/astc_decompress.cpp
     core/orphaned_profiles.cpp
@@ -666,10 +667,10 @@ add_test(NAME filesystem_buffer_bounds COMMAND tests "[filesystem_buffer_bounds]
 add_test(NAME filesystem_write_result COMMAND tests "[filesystem_write_result]")
 add_test(NAME game_list_control_metadata COMMAND tests "[game_list_control_metadata]")
 add_test(NAME audio_command_layout COMMAND tests "[audio_command_layout]")
-add_test(NAME mesh_arena_demand COMMAND tests "[mesh_arena_demand]")
 add_test(NAME legacy_compute_capture COMMAND tests "[legacy_compute_capture]")
 add_test(NAME vulkan_color_blend_formats COMMAND tests "[vulkan_color_blend_formats]")
 add_test(NAME vulkan_pipeline_maintenance COMMAND tests "[vulkan_pipeline_maintenance]")
+add_test(NAME frame_dump_readback_ownership COMMAND tests "[frame_dump_readback_ownership]")
 add_test(NAME ocarina_camera_history COMMAND tests "[ocarina]")
 add_test(NAME album_png COMMAND tests "[album_png]")
 add_test(NAME window_system_exit COMMAND tests "[window_system_exit]")

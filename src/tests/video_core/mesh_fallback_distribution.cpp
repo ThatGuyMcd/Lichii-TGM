@@ -34,17 +34,17 @@ namespace SPIRV = Shader::Backend::SPIRV;
 using Constants = SPIRV::MeshEmulationDistributionConstants;
 constexpr u32 SATURATED = (std::numeric_limits<u32>::max)();
 
-// A device on any Vulkan driver (lavapipe in CI); the test skips without one.
+// Run in the explicit software Vulkan validation lane.
 struct TestDevice {
     TestDevice() {
         library = Vulkan::OpenLibrary();
         if (!library) {
-            SKIP("No Vulkan library");
+            FAIL("No Vulkan library");
         }
         try {
             instance.emplace(Vulkan::CreateInstance(*library, dld, VK_API_VERSION_1_1));
         } catch (const Vulkan::vk::Exception&) {
-            SKIP("No Vulkan instance");
+            FAIL("No Vulkan instance");
         }
         for (const VkPhysicalDevice physical : instance->EnumeratePhysicalDevices()) {
             try {
@@ -56,7 +56,7 @@ struct TestDevice {
             }
         }
         if (!device) {
-            SKIP("No Vulkan device");
+            FAIL("No Vulkan device");
         }
         UNSCOPED_INFO(device->GetDriverName() << " " << device->GetModelName());
     }
@@ -230,7 +230,7 @@ u32 Saturate(u64 value) {
 // Once it wrapped, a later draw saw room at the arena's start again and was given blocks that
 // earlier draws of the submission still use.
 TEST_CASE("Mesh fallback distribution: the arena stays exhausted once demand passes 32 bits",
-          "[video_core][mesh_fallback][mesh_arena_demand]") {
+          "[.][mesh_arena_demand]") {
     TestDevice test;
     Harness harness{*test.device};
 
@@ -261,7 +261,7 @@ TEST_CASE("Mesh fallback distribution: the arena stays exhausted once demand pas
 }
 
 TEST_CASE("Mesh fallback distribution: task offsets stay ordered when their sum passes 32 bits",
-          "[video_core][mesh_fallback][mesh_arena_demand]") {
+          "[.][mesh_arena_demand]") {
     TestDevice test;
     Harness harness{*test.device};
 

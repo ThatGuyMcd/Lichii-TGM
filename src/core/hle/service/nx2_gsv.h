@@ -301,8 +301,7 @@ private:
         request.syncpoint = syncpoint;
         request.pending = true;
         auto& manager = system.Host1x().GetSyncpointManager();
-        // The action runs on the GPU thread under the manager's lock, or inline if the value is
-        // already reached.
+        // The action runs on the GPU thread, or inline if the value is already reached.
         request.handle = manager.RegisterGuestAction(
             syncpoint, static_cast<u32>(value),
             [shared = m_shared, &kernel = system.Kernel(), &request, event] {
@@ -338,12 +337,14 @@ private:
 
     /// Returns true if the request was still pending.
     bool Cancel(SlotRequest& request) {
-        if (request.pending.exchange(false)) {
+        const bool was_pending = request.pending.exchange(false);
+        // The callback clears pending before signalling. Join it before reusing the slot.
+        if (request.handle != 0) {
             system.Host1x().GetSyncpointManager().DeregisterGuestAction(request.syncpoint,
                                                                         request.handle);
-            return true;
+            request.handle = {};
         }
-        return false;
+        return was_pending;
     }
 
     static constexpr u32 HostSyncpoints = 192; // Tegra::Host1x::SyncpointManager

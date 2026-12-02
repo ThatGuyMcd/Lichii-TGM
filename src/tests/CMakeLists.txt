@@ -575,6 +575,17 @@ add_custom_command(OUTPUT ${PRESENT_COMPLETION_BODIES}
 target_sources(tests PRIVATE core/nx2_present_completion.cpp ${PRESENT_COMPLETION_BODIES})
 add_test(NAME nx2_present_completion COMMAND tests "[nx2_present],[nx2_present_completion]")
 set_tests_properties(nx2_present_completion PROPERTIES TIMEOUT 30)
+set(NX2_SYNCPT_CANCEL_BODY "${CMAKE_CURRENT_BINARY_DIR}/nx2_syncpt_cancel.inc")
+add_custom_command(OUTPUT "${NX2_SYNCPT_CANCEL_BODY}"
+    COMMAND "${Python3_EXECUTABLE}" -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/core/nx2_syncpt_slot_source.py"
+        "${PROJECT_SOURCE_DIR}/src/core/hle/service/nx2_gsv.h"
+        "${NX2_SYNCPT_CANCEL_BODY}"
+    DEPENDS core/nx2_syncpt_slot_source.py "${PROJECT_SOURCE_DIR}/src/core/hle/service/nx2_gsv.h"
+    VERBATIM)
+target_sources(tests PRIVATE core/nx2_syncpt_slot.cpp "${NX2_SYNCPT_CANCEL_BODY}")
+add_test(NAME nx2_syncpt_slot COMMAND tests "[nx2_syncpt_slot]")
+set_tests_properties(nx2_syncpt_slot PROPERTIES TIMEOUT 30)
 add_executable(nx2_present_allocation_tests core/nx2_present_allocation.cpp)
 target_link_libraries(nx2_present_allocation_tests PRIVATE common core video_core ${PLATFORM_LIBRARIES})
 add_dependencies(tests nx2_present_allocation_tests)

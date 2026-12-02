@@ -6179,7 +6179,19 @@ void RasterizerVulkan::UpdateStencilTestEnable(Tegra::Engines::Maxwell3D::Regs& 
 
 void RasterizerVulkan::UpdateVertexInput(Tegra::Engines::Maxwell3D::Regs& regs) {
     auto& dirty{maxwell3d->dirty.flags};
-    const bool record = dirty[Dirty::VertexInput] || dirty[VideoCommon::Dirty::VertexBuffers];
+    const bool bind_sets_stride = device.IsExtExtendedDynamicStateSupported();
+    bool record = dirty[Dirty::VertexInput] || dirty[VideoCommon::Dirty::VertexBuffers];
+    if (!record && !bind_sets_stride) {
+        // Configure can consume the buffer dirty flags before this call. A plain buffer bind
+        // cannot change the stride of a stream used by the recorded vertex input.
+        for (u32 streams = input_stride_streams; streams != 0; streams &= streams - 1) {
+            const u32 stream = static_cast<u32>(std::countr_zero(streams));
+            if (regs.vertex_streams[stream].stride.Value() != input_strides[stream]) {
+                record = true;
+                break;
+            }
+        }
+    }
     if (!record && !verify_vertex_input) {
         return;
     }
@@ -6212,14 +6224,6 @@ void RasterizerVulkan::UpdateVertexInput(Tegra::Engines::Maxwell3D::Regs& regs) 
         }
         return;
     }
-    dirty[Dirty::VertexInput] = false;
-    for (size_t index = 0; index < Maxwell::NumVertexAttributes; ++index) {
-        dirty[Dirty::VertexAttribute0 + index] = false;
-    }
-    for (size_t index = 0; index < Maxwell::NumVertexArrays; ++index) {
-        dirty[Dirty::VertexBinding0 + index] = false;
-    }
-
     // The state these registers built before, recorded by reference instead of built and copied
     // into the command again (jpkto/Lichii e7581fa9f6): converting every attribute's format and
     // copying both arrays into the command was ~0.5 ms a frame of Mario Kart World's back.
@@ -6258,9 +6262,26 @@ void RasterizerVulkan::UpdateVertexInput(Tegra::Engines::Maxwell3D::Regs& regs) 
         vertex_input_recorded = true;
     }
 
+    u32 used_streams = 0;
+    if (!bind_sets_stride) {
+        for (const auto& attribute : state->attributes) {
+            used_streams |= 1U << attribute.binding;
+        }
+    }
     scheduler.Record([input = std::move(state)](vk::CommandBuffer cmdbuf) {
         cmdbuf.SetVertexInputEXT(input->bindings, input->attributes);
     });
+    if (!bind_sets_stride) {
+        input_strides = key.strides;
+        input_stride_streams = used_streams;
+    }
+    dirty[Dirty::VertexInput] = false;
+    for (size_t index = 0; index < Maxwell::NumVertexAttributes; ++index) {
+        dirty[Dirty::VertexAttribute0 + index] = false;
+    }
+    for (size_t index = 0; index < Maxwell::NumVertexArrays; ++index) {
+        dirty[Dirty::VertexBinding0 + index] = false;
+    }
 }
 
 void RasterizerVulkan::BuildVertexInput(const Tegra::Engines::Maxwell3D::Regs& regs,

@@ -531,6 +531,20 @@ target_sources(tests PRIVATE video_core/texture_clear_targets.cpp ${PADDED_DEPTH
 add_test(NAME padded_depth_cache COMMAND tests "[padded_depth_cache]")
 add_test(NAME texture_clear_targets COMMAND tests "[texture_clear_targets]")
 
+set(VERTEX_INPUT_RECORDING "${CMAKE_CURRENT_BINARY_DIR}/vertex_input_recording.inc")
+add_custom_command(OUTPUT "${VERTEX_INPUT_RECORDING}"
+    COMMAND "${Python3_EXECUTABLE}" -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/video_core/vertex_input_recording_source.py"
+        "${PROJECT_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_rasterizer.cpp"
+        "${PROJECT_SOURCE_DIR}/src/video_core/buffer_cache/buffer_cache.h"
+        "${VERTEX_INPUT_RECORDING}"
+    DEPENDS video_core/vertex_input_recording_source.py
+        "${PROJECT_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_rasterizer.cpp"
+        "${PROJECT_SOURCE_DIR}/src/video_core/buffer_cache/buffer_cache.h"
+    VERBATIM)
+target_sources(tests PRIVATE video_core/vertex_input_recording.cpp "${VERTEX_INPUT_RECORDING}")
+add_test(NAME vertex_input_recording COMMAND tests "[vertex_input_recording]")
+
 set(OOT_EFFECTS_VIEW_DIR "${CMAKE_CURRENT_BINARY_DIR}/oot-effects-view")
 set(OOT_EFFECTS_VIEW_BODIES
     "${OOT_EFFECTS_VIEW_DIR}/oot_effects_view_cache.inc"

@@ -340,6 +340,9 @@ private:
                           u32 max_bindings, VertexInputState& state);
     /// Dynamic vertex input states built before, by the registers they were built from.
     VideoCommon::VertexInputCache<VertexInputState> vertex_input_cache;
+    /// Guest strides and referenced bindings in the last vertex input recorded without EDS.
+    std::array<u32, VideoCommon::VertexInputKey::MaxEntries> input_strides{};
+    u32 input_stride_streams{};
 
     /// Clears a 3D color target whose slices the framebuffer can't reach. Returns true when handled.
     bool ClearVolumeSlices(const Framebuffer* framebuffer, u32 first_slice, u32 slice_count);

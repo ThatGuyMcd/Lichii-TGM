@@ -131,3 +131,37 @@ TEST_CASE("Completed multi-range retirements make room without allocation or pre
     Vulkan::DrainRetiredOwnership(retired, is_complete);
     REQUIRE(destroyed == std::array<size_t, 4>{1, 1, 1, 1});
 }
+
+TEST_CASE("Multi-range eviction reserves all alias slots with one spare slot remaining",
+          "[video_core][oot_perf][retirement_ownership]") {
+    fail_retirement_allocation = false;
+    SCOPE_EXIT { fail_retirement_allocation = false; };
+    std::array<size_t, 4> destroyed{};
+    Retired retired;
+    retired.reserve(2);
+    const auto is_complete = [](u64) { return false; };
+    retired.emplace_back();
+    std::array<Resources, 2> aliases{
+        MakeResources(destroyed[0], destroyed[1], 3),
+        MakeResources(destroyed[2], destroyed[3], 4),
+    };
+    fail_retirement_allocation = true;
+    REQUIRE_THROWS_AS(Vulkan::ReserveRetiredOwnership(retired, aliases.size(), is_complete),
+                      std::bad_alloc);
+    REQUIRE(retired.size() == 1);
+    REQUIRE(aliases[0].sparse);
+    REQUIRE(aliases[1].gathered);
+    REQUIRE(destroyed == std::array<size_t, 4>{});
+
+    fail_retirement_allocation = false;
+    Vulkan::ReserveRetiredOwnership(retired, aliases.size(), is_complete);
+    fail_retirement_allocation = true;
+    for (auto& alias : aliases) {
+        Vulkan::RetireOwnership(retired, is_complete,
+                                [&]() noexcept { return std::move(alias); });
+    }
+    REQUIRE(retired.size() == 3);
+    REQUIRE(retired[1].gathered);
+    REQUIRE(retired[2].sparse);
+    REQUIRE(destroyed == std::array<size_t, 4>{});
+}

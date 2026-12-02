@@ -1130,8 +1130,8 @@ private:
     std::deque<PendingCommandSnapshots> pending_command_snapshots;
     size_t command_snapshot_pending_pages{};
     struct RetiredCommandSnapshotSource {
-        u64 tick;
-        Buffer buffer;
+        u64 tick{};
+        std::optional<Buffer> buffer;
     };
     std::deque<RetiredCommandSnapshotSource> retired_command_snapshot_sources;
     u64 command_snapshot_retired_bytes{};

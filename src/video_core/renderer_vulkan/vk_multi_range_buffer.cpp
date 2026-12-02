@@ -295,16 +295,22 @@ void MultiRangeBufferCache::DropOwner(Scheduler& scheduler, VkBuffer owner) {
     if (owner == VK_NULL_HANDLE) {
         return;
     }
-    for (auto it = entries.begin(); it != entries.end();) {
-        Entry& entry = it->second;
-        bool owned = false;
-        for (const VkBuffer handle : entry.owners) {
-            if (handle == owner) {
-                owned = true;
-                break;
+    const auto uses_owner = [owner](const Entry& entry) {
+        return std::ranges::find(entry.owners, owner) != entry.owners.end();
+    };
+    if (entries.size() > retired.capacity() - retired.size()) {
+        size_t retire_count = 0;
+        for (const auto& [key, entry] : entries) {
+            if ((entry.sparse_handle || entry.gathered) && uses_owner(entry)) {
+                ++retire_count;
             }
         }
-        if (!owned) {
+        ReserveRetiredOwnership(retired, retire_count,
+                                [&](u64 tick) { return scheduler.IsFree(tick); });
+    }
+    for (auto it = entries.begin(); it != entries.end();) {
+        Entry& entry = it->second;
+        if (!uses_owner(entry)) {
             ++it;
             continue;
         }

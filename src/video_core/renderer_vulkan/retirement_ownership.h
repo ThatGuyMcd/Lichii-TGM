@@ -26,6 +26,26 @@ void DrainRetiredOwnership(Container& retired, IsComplete&& is_complete) {
     }
 }
 
+/// Reserve every slot needed by one eviction before removing any live aliases.
+template <typename Container, typename IsComplete>
+void ReserveRetiredOwnership(Container& retired, size_t count, IsComplete&& is_complete) {
+    if (count <= retired.capacity() - retired.size()) {
+        return;
+    }
+    DrainRetiredOwnership(retired, is_complete);
+    if (count <= retired.capacity() - retired.size()) {
+        return;
+    }
+    const size_t capacity = retired.capacity();
+    const size_t max_size = retired.max_size();
+    if (count > max_size - retired.size()) {
+        throw std::length_error{"Retirement storage exhausted"};
+    }
+    const size_t growth =
+        (std::min)(capacity == 0 ? size_t{1} : capacity, max_size - capacity);
+    retired.reserve((std::max)(capacity + growth, retired.size() + count));
+}
+
 /// Transfer must not run until a return slot exists: allocation failure leaves live handles with
 /// their original owner. The transfer itself and moving the completed record cannot throw.
 template <typename Container, typename IsComplete, typename Transfer>
@@ -33,18 +53,7 @@ void RetireOwnership(Container& retired, IsComplete&& is_complete, Transfer&& tr
     using Record = typename Container::value_type;
     static_assert(std::is_nothrow_move_constructible_v<Record>);
     static_assert(std::is_nothrow_invocable_r_v<Record, Transfer>);
-    if (retired.size() == retired.capacity()) {
-        DrainRetiredOwnership(retired, is_complete);
-    }
-    if (retired.size() == retired.capacity()) {
-        const size_t capacity = retired.capacity();
-        if (capacity == retired.max_size()) {
-            throw std::length_error{"Retirement storage exhausted"};
-        }
-        const size_t growth = (std::min)(capacity == 0 ? size_t{1} : capacity,
-                                        retired.max_size() - capacity);
-        retired.reserve(capacity + growth);
-    }
+    ReserveRetiredOwnership(retired, 1, is_complete);
     retired.push_back(std::forward<Transfer>(transfer)());
 }
 

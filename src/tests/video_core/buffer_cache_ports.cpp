@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <span>
 #include <thread>
 #include <unordered_map>
@@ -92,6 +93,11 @@ struct Runtime {
     }
     u64 CurrentTick() const {
         return submitted_tick + 1;
+    }
+    void OnBufferDeleted(const Buffer&) {
+        if (fail_buffer_deletion) {
+            throw std::bad_alloc{};
+        }
     }
     void WaitSubmittedTick(u64) {}
     VideoCommon::UploadOrder DecideUploadOrder(const Buffer&,
@@ -285,6 +291,7 @@ struct Runtime {
     std::vector<std::function<void()>> pending;
     std::deque<std::pair<u64, std::vector<std::function<void()>>>> submitted;
     std::function<void()> before_completion;
+    bool fail_buffer_deletion{};
 };
 
 void Buffer::MarkUsage(u64 offset, u64 size) {
@@ -416,6 +423,12 @@ struct BufferCacheTestAccess {
     static u32 EnabledVertices(const Cache& cache) { return cache.enabled_vertex_buffers_mask; }
     static u64 BufferBytes(const Cache& cache) {
         return cache.buffer_bytes;
+    }
+    static BufferId RegisteredAt(const Cache& cache, DAddr address) {
+        return cache.page_table[address >> Cache::CACHING_PAGEBITS];
+    }
+    static u64 DeletionCount(const Cache& cache) {
+        return cache.buffer_deletions;
     }
     static size_t LruEntries(Cache& cache) {
         size_t count{};
@@ -3039,6 +3052,36 @@ TEST_CASE("Async command snapshots suppress duplicates and retain deleted source
         Access::TickDestructionRing(*f.cache);
     }
     REQUIRE(source.expired());
+}
+
+TEST_CASE("Failed alias retirement leaves pending snapshot source registered for retry",
+          "[buffer_ports][command_prefetch_async]") {
+    AsyncSnapshotFixture f{false, true};
+    f.Queue();
+    const auto address = SnapshotFixture::B;
+    const auto source_id = f.second;
+    auto* const storage = Access::Get(*f.cache, source_id).bytes.data();
+    const std::weak_ptr source = Access::Get(*f.cache, source_id).lifetime;
+    const auto buffer_bytes = Access::BufferBytes(*f.cache);
+    const auto deletions = Access::DeletionCount(*f.cache);
+    f.runtime.fail_buffer_deletion = true;
+    REQUIRE_THROWS_AS(Access::Delete(*f.cache, source_id), std::bad_alloc);
+    REQUIRE(Access::RegisteredAt(*f.cache, address) == source_id);
+    REQUIRE(Access::Get(*f.cache, source_id).bytes.data() == storage);
+    REQUIRE(Access::BufferBytes(*f.cache) == buffer_bytes);
+    REQUIRE(Access::DeletionCount(*f.cache) == deletions);
+    REQUIRE(Access::RetiredSnapshotSources(*f.cache) == 0);
+    REQUIRE(Access::PendingSnapshots(*f.cache) == 1);
+    REQUIRE_FALSE(source.expired());
+
+    f.runtime.fail_buffer_deletion = false;
+    Access::Delete(*f.cache, source_id);
+    REQUIRE_FALSE(Access::RegisteredAt(*f.cache, address));
+    REQUIRE(Access::RetiredSnapshotSources(*f.cache) == 1);
+    f.RunSubmission();
+    Access::CompleteSnapshots(*f.cache);
+    REQUIRE(Access::RetiredSnapshotSources(*f.cache) == 0);
+    REQUIRE_FALSE(source.expired());
 }
 
 TEST_CASE("Guest writes racing read downloads keep their bytes", "[buffer_ports]") {

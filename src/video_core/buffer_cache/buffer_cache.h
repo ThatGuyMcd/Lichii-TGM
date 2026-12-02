@@ -16,6 +16,7 @@
 #include <memory>
 #include <numeric>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 #include <fmt/ranges.h>
@@ -1015,8 +1016,8 @@ void BufferCache<P>::CompleteCommandSnapshots(bool refresh) {
                 ++it;
                 continue;
             }
-            command_snapshot_retired_bytes -= it->buffer.SizeBytes();
-            delayed_destruction_ring.Push(std::move(it->buffer));
+            command_snapshot_retired_bytes -= it->buffer->SizeBytes();
+            delayed_destruction_ring.Push(std::move(*it->buffer));
             it = retired_command_snapshot_sources.erase(it);
         }
     }
@@ -5049,12 +5050,32 @@ void BufferCache<P>::DownloadBufferMemory(Buffer& buffer, DAddr device_addr, u64
 
 template <class P>
 void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
-    command_snapshots.InvalidateAll();
     const StutterTrace::SiteScope site{StutterTrace::Site::BufferDelete};
-    ++buffer_deletions;
+    std::optional<u64> private_copy_tick;
+    for (const auto& batch : pending_command_snapshots) {
+        for (const auto& copy : batch.copies) {
+            if (copy.buffer_id == buffer_id) {
+                private_copy_tick = (std::max)(private_copy_tick.value_or(0), batch.tick);
+                break;
+            }
+        }
+    }
+    // GPU snapshots may still read this buffer. Reserve the destination before deleting live
+    // aliases or changing source registration, so allocation failure leaves deletion retryable.
+    RetiredCommandSnapshotSource* retirement = nullptr;
+    if (private_copy_tick.value_or(0) != 0) {
+        retirement = &retired_command_snapshot_sources.emplace_back();
+    }
+    SCOPE_EXIT {
+        if (retirement && !retirement->buffer) {
+            retired_command_snapshot_sources.pop_back();
+        }
+    };
     if constexpr (requires { runtime.OnBufferDeleted(slot_buffers[buffer_id]); }) {
         runtime.OnBufferDeleted(slot_buffers[buffer_id]);
     }
+    command_snapshots.InvalidateAll();
+    ++buffer_deletions;
     read_trapped_ranges.Subtract(slot_buffers[buffer_id].CpuAddr(),
                                  slot_buffers[buffer_id].SizeBytes());
     cpu_read_ranges.Subtract(slot_buffers[buffer_id].CpuAddr(), slot_buffers[buffer_id].SizeBytes());
@@ -5127,24 +5148,25 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
         inline_buffer_id = NULL_BUFFER_ID;
     }
 
-    u64 private_copy_tick = 0;
-    for (auto& batch : pending_command_snapshots) {
-        for (auto& copy : batch.copies) {
-            if (copy.buffer_id == buffer_id) {
-                private_copy_tick = (std::max)(private_copy_tick, batch.tick);
-                // The slot can be reused while this old copy is still in flight.
-                copy.buffer_id = {};
+    if (private_copy_tick) {
+        for (auto& batch : pending_command_snapshots) {
+            for (auto& copy : batch.copies) {
+                if (copy.buffer_id == buffer_id) {
+                    // The slot can be reused while this old copy is still in flight.
+                    copy.buffer_id = {};
+                }
             }
         }
     }
-    if (private_copy_tick != 0) {
+    if (retirement) {
+        u64 retire_tick = *private_copy_tick;
         if constexpr (requires { slot_buffers[buffer_id].LastUsageTick(); }) {
-            private_copy_tick = (std::max)(private_copy_tick,
-                                          slot_buffers[buffer_id].LastUsageTick());
+            retire_tick = (std::max)(retire_tick, slot_buffers[buffer_id].LastUsageTick());
         }
         command_snapshot_retired_bytes += slot_buffers[buffer_id].SizeBytes();
-        retired_command_snapshot_sources.push_back(
-            {private_copy_tick, std::move(slot_buffers[buffer_id])});
+        static_assert(std::is_nothrow_move_constructible_v<Buffer>);
+        retirement->tick = retire_tick;
+        retirement->buffer.emplace(std::move(slot_buffers[buffer_id]));
     } else {
 #ifdef YUZU_LEGACY
         if (!do_not_mark || !immediately_free)

@@ -2808,19 +2808,19 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     }
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::TextureUpload};
 
-    image.flags &= ~ImageFlagBits::CpuModified;
-
     // Images uploaded by layer stay tracked while some of their layers are dirty.
     if (False(image.flags & ImageFlagBits::Tracked)) {
         TrackImage(image, image_id);
     }
 
-    if (True(image.flags & ImageFlagBits::SparseLayers)) {
-        RefreshSparseLayers(image);
-        return;
-    }
     if (True(image.flags & ImageFlagBits::SparseTiles)) {
         RefreshSparseTiles(image);
+        return;
+    }
+    image.flags &= ~ImageFlagBits::CpuModified;
+
+    if (True(image.flags & ImageFlagBits::SparseLayers)) {
+        RefreshSparseLayers(image);
         return;
     }
     if (!image.dirty_layers.empty() && UploadWrittenLayers(image)) {
@@ -2997,26 +2997,33 @@ void TextureCache<P>::RefreshSparseTiles(Image& image) {
     if constexpr (requires { &Image::BindTiles; }) {
         // The ranges written since the last upload, or, for a new image, all of it that can hold
         // data (the tiles the game maps there, or the blocks written).
-        std::vector<std::pair<u64, u64>> ranges = std::move(image.dirty_ranges);
-        image.dirty_ranges.clear();
+        std::vector<std::pair<u64, u64>> discovered_ranges;
+        std::span<const std::pair<u64, u64>> ranges = image.dirty_ranges;
         if (ranges.empty()) {
-            ranges = Tegra::Nx2SparseDataRanges(image.gpu_addr, image.guest_size_bytes);
+            discovered_ranges = Tegra::Nx2SparseDataRanges(image.gpu_addr, image.guest_size_bytes);
+            ranges = discovered_ranges;
         }
         const std::vector<LevelRect> rects =
             SparseTileRects(image.info, ranges, image.SparseTileWidth(), image.SparseTileHeight(),
                             image.SparseTailLevel());
-        if (rects.empty() || !BindSparseTiles(image, rects)) {
+        if (!rects.empty() && !BindSparseTiles(image, rects)) {
             runtime.TransitionImageLayout(image);
             return;
         }
-        const size_t bytes = UnswizzledRectsBytes(image.info, rects);
-        auto staging = runtime.UploadStagingBuffer(bytes);
-        const std::vector<BufferImageCopy> copies =
-            UnswizzleImageRects(*gpu_memory, image.gpu_addr, image.info, rects, staging.mapped_span);
-        image.UploadMemory(staging, copies);
-        runtime.InsertUploadMemoryBarrier();
-        ++images_uploaded;
-        uploaded_bytes += bytes;
+        if (rects.empty()) {
+            runtime.TransitionImageLayout(image);
+        } else {
+            const size_t bytes = UnswizzledRectsBytes(image.info, rects);
+            auto staging = runtime.UploadStagingBuffer(bytes);
+            const std::vector<BufferImageCopy> copies = UnswizzleImageRects(
+                *gpu_memory, image.gpu_addr, image.info, rects, staging.mapped_span);
+            image.UploadMemory(staging, copies);
+            runtime.InsertUploadMemoryBarrier();
+            ++images_uploaded;
+            uploaded_bytes += bytes;
+        }
+        image.dirty_ranges.clear();
+        image.flags &= ~ImageFlagBits::CpuModified;
     }
 }
 
@@ -5206,7 +5213,9 @@ void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool 
                 LOG_INFO(HW_GPU, "GPU write into sparse tiled image {:#x}; backing it whole",
                          image.gpu_addr);
                 if (BackSparseTilesWhole(image)) {
+                    // The replacement backing needs all mapped data, even if the old image was clean.
                     image.dirty_ranges.clear();
+                    image.flags |= ImageFlagBits::CpuModified;
                     RefreshSparseTiles(image);
                 } else {
                     LOG_ERROR(HW_GPU,

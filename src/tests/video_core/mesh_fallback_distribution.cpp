@@ -3,7 +3,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -17,7 +20,11 @@
 
 #include "common/common_types.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
+#include "shader_recompiler/frontend/ir/ir_emitter.h"
+#include "shader_recompiler/frontend/ir/program.h"
+#include "shader_recompiler/object_pool.h"
 #include "shader_recompiler/profile.h"
+#include "shader_recompiler/runtime_info.h"
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -224,6 +231,105 @@ u32 Saturate(u64 value) {
     return static_cast<u32>((std::min)(value, u64{SATURATED}));
 }
 
+constexpr u32 lookup_stride = 5;
+
+std::vector<u32> EmitLookupProbe(const Shader::MeshInfo& mesh) {
+    namespace IR = Shader::IR;
+    Shader::ObjectPool<IR::Inst> pool;
+    IR::Block entry{pool};
+    IR::Program program;
+    program.stage = Shader::Stage::Mesh;
+    program.workgroup_size = {1, 1, 1};
+    program.mesh = mesh;
+    program.blocks = {&entry};
+    program.post_order_blocks = {&entry};
+    program.syntax_list = {{{.block = &entry}, IR::AbstractSyntaxNode::Type::Block},
+                           {{}, IR::AbstractSyntaxNode::Type::Return}};
+    program.info.is_mesh = true;
+    program.info.uses_workgroup_id = true;
+    program.info.uses_local_invocation_id = true;
+
+    IR::IREmitter ir{entry};
+    ir.Prologue();
+    ir.IsbeWriteAttribute(ir.Imm32(0), ir.IsbeRead(ir.Imm32(16)));
+    ir.IsbeWriteAttribute(ir.Imm32(128), ir.IsbeRead(ir.Imm32(0)));
+    ir.Epilogue();
+
+    Shader::Profile profile;
+    profile.supported_spirv = 0x00010400;
+    Shader::RuntimeInfo runtime;
+    runtime.mesh_as_compute = true;
+    runtime.mesh_output_binding = 0;
+    runtime.mesh_task_payload_binding = 1;
+    runtime.mesh_task_offsets_binding = 2;
+    runtime.mesh_task_args_binding = 3;
+    runtime.mesh_task_payload_stride = lookup_stride;
+    Shader::Backend::Bindings bindings;
+    return SPIRV::EmitSPIRV(profile, runtime, program, bindings);
+}
+
+class LookupProbe : public Vulkan::ComputePass {
+public:
+    explicit LookupProbe(Harness& harness_, std::span<const u32> code)
+        : ComputePass(harness_.device, harness_.scheduler, harness_.descriptor_pool, BINDINGS,
+                      TEMPLATE, BANK_INFO, {}, code),
+          harness{harness_} {}
+
+    std::vector<u32> Readback(std::span<const u32> counts, u32 block_words) {
+        std::vector<u32> offsets(counts.size());
+        std::vector<u32> payload(counts.size() * lookup_stride);
+        u32 groups{};
+        for (size_t task = 0; task < counts.size(); ++task) {
+            offsets[task] = groups;
+            groups += counts[task];
+            payload[task * lookup_stride + 4] = PayloadTag(static_cast<u32>(task));
+        }
+        std::array<u32, SPIRV::MESH_EMULATION_ARGS_WORDS> args{};
+        args[SPIRV::MESH_EMULATION_ARGS_TASKS] = static_cast<u32>(counts.size());
+        std::vector<u32> result(groups * block_words);
+        std::array<Vulkan::vk::Buffer, 4> buffers;
+        auto& scheduler = harness.scheduler;
+        auto& queue = harness.queue;
+        queue.Acquire(scheduler, buffers.size());
+        const std::array<std::span<const u32>, 4> data{result, payload, offsets, args};
+        for (size_t i = 0; i < data.size(); ++i) {
+            const auto words = data[i];
+            buffers[i] = HostBuffer(harness.allocator, words.size_bytes());
+            std::memcpy(buffers[i].Mapped().data(), words.data(), words.size_bytes());
+            buffers[i].Flush();
+            queue.AddBuffer(*buffers[i], 0, words.size_bytes());
+        }
+        const void* const descriptor_data{queue.UpdateData()};
+        scheduler.RequestOutsideRenderPassOperationContext();
+        scheduler.Record([this, descriptor_data, groups](Vulkan::vk::CommandBuffer cmdbuf) {
+            const VkDescriptorSet set = descriptor_allocator.Commit();
+            device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);
+            cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
+            cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});
+            cmdbuf.Dispatch(groups, 1, 1);
+            const VkMemoryBarrier barrier{
+                .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+                .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+            };
+            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                   VK_PIPELINE_STAGE_HOST_BIT, 0, barrier);
+        });
+        scheduler.Finish();
+        buffers.front().Invalidate();
+        std::memcpy(result.data(), buffers.front().Mapped().data(), result.size() * sizeof(u32));
+        return result;
+    }
+
+    static u32 PayloadTag(u32 task) {
+        return 7 * task + 29;
+    }
+
+private:
+    Harness& harness;
+};
+
 } // Anonymous namespace
 
 // #2774: the arena counter of a submission grew by every draw's demand in 32-bit arithmetic.
@@ -280,4 +386,44 @@ TEST_CASE("Mesh fallback distribution: task offsets stay ordered when their sum 
     CHECK(result.args[0] == (1U << 20) / 64);
     CHECK(result.counter == SATURATED);
     CHECK(std::ranges::is_sorted(result.offsets));
+}
+
+TEST_CASE("Mesh compute reads the selected live task across long runs of culled tasks",
+          "[.][mesh_task_lookup]") {
+    TestDevice test;
+    REQUIRE(test.device->SupportedSpirvVersion() >= 0x00010400);
+    Harness harness{*test.device};
+    Shader::MeshInfo mesh;
+    mesh.payload_words = lookup_stride;
+    mesh.max_vertices = 1;
+    mesh.max_primitives = 1;
+    mesh.vertex_lines = {static_cast<u32>(Shader::IR::Attribute::PositionX),
+                         static_cast<u32>(Shader::IR::Attribute::PositionY)};
+    const u32 block_words = SPIRV::MeshEmulationBlockWords(mesh);
+    const auto code = EmitLookupProbe(mesh);
+    if (const char* path = std::getenv("EDEN_MESH_TASK_LOOKUP_TEST_OUTPUT")) {
+        std::ofstream output{std::filesystem::path{path}, std::ios::binary};
+        output.write(reinterpret_cast<const char*>(code.data()), code.size() * sizeof(u32));
+        REQUIRE(output.good());
+    }
+    LookupProbe probe{harness, code};
+
+    constexpr u32 boundary = 1U << 17;
+    for (const u32 tasks : {1U, boundary - 1, boundary, boundary + 1, 200009U}) {
+        CAPTURE(tasks);
+        std::vector<u32> counts(tasks);
+        const u32 final_live = tasks > boundary + 1 ? tasks - 4 : tasks - 1;
+        counts[final_live] = 3;
+        if (final_live > 11) {
+            counts[11] = 2;
+        }
+        const auto result = probe.Readback(counts, block_words);
+        u32 group{};
+        for (u32 task = 0; task < tasks; ++task) {
+            for (u32 local = 0; local < counts[task]; ++local, ++group) {
+                CHECK(result[group * block_words] == LookupProbe::PayloadTag(task));
+                CHECK(result[group * block_words + 1] == local);
+            }
+        }
+    }
 }

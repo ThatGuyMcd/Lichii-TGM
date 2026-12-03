@@ -491,6 +491,8 @@ public:
     bool uses_nonuniform_storage_texel_buffer{};
 
 private:
+    friend void EmitMeshPrologue(EmitContext& ctx);
+
     /// Sirit deduplicates constants, but by hashing a freshly allocated copy of their words on
     /// every call; immediates are emitted over and over, so remember the ids of scalar constants.
     /// Keys are bit patterns, like Sirit's (0.0f and -0.0f, and NaN payloads, stay distinct).
@@ -505,6 +507,7 @@ private:
 
     ::Common::unordered_map<u32, Id> u32_constants;
     ::Common::unordered_map<u32, Id> f32_constants;
+    Id mesh_task_lookup{};
 
     void DefineCommonTypes(const Info& info);
     void DefineCommonConstants();
@@ -534,6 +537,7 @@ private:
     void DefineOutputs(const IR::Program& program);
     void DefineMesh(const IR::Program& program);
     void DefineMeshEmulationOutput();
+    void DefineMeshTaskLookup();
 };
 
 } // namespace Shader::Backend::SPIRV

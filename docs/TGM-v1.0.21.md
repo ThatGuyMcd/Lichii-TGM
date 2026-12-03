@@ -26,7 +26,7 @@ Mode, our settings and save locations intact.
   of constant-buffer words. Thanks to Zortos, skolvolt, Damfortx and capy-ai[bot].
   [Lichii #2883](https://github.com/zortos293/Lichii/pull/2883) ·
   [Lichii #2886](https://github.com/zortos293/Lichii/pull/2886)
-- I've made sparse texture uploads keep their pending changes when
+- I've made sparse tile uploads keep their pending changes when
   allocation temporarily fails. A successful reload now clears the
   pending upload so a later read keeps the GPU's newer data. Thanks to
   Zortos and capy-ai[bot].

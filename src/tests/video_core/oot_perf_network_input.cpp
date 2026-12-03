@@ -14,7 +14,8 @@
 namespace {
 class NetworkRasterizer final : public OotPerfNullRasterizer {
 public:
-    VideoCommon::OotNetwork::BypassState* OotNetworkBypass() override {
+    VideoCommon::OotNetwork::BypassState* OotNetworkBypass(u64 native_key) override {
+        last_key = native_key;
         state.ValidateEpoch(frame, channel, mapping);
         return temporal ? nullptr : &state;
     }
@@ -31,6 +32,7 @@ public:
     Tegra::Engines::Fermi2D::Surface last_source{}, last_destination{};
     Tegra::Engines::Fermi2D::Config last_config{};
     size_t copies{};
+    u64 last_key{};
     bool copy_success{true};
     bool temporal{};
     u64 frame{1};
@@ -99,6 +101,7 @@ TEST_CASE("OOT network bypass copies a fresh known tonemap instead of its HDR sc
     REQUIRE(rasterizer.copies == 0);
     note_tonemap();
     REQUIRE(compute.BypassOotNetwork(ProgramId, OutputProgramKey));
+    CHECK(rasterizer.last_key == OutputProgramKey);
     REQUIRE(rasterizer.last_source.addr_lower == 0x500000);
     REQUIRE(rasterizer.last_source.addr_lower != input.Address());
     REQUIRE(rasterizer.last_source.format == Tegra::RenderTargetFormat::B10G11R11_FLOAT);

@@ -297,7 +297,7 @@ class InvalidationRecorder final : public VideoCore::RasterizerInterface {
 public:
     using Ranges = std::vector<std::pair<DAddr, std::size_t>>;
 
-    VideoCommon::OotNetwork::BypassState* OotNetworkBypass() override {
+    VideoCommon::OotNetwork::BypassState* OotNetworkBypass(u64 /*native_key*/) override {
         return &network;
     }
     bool AccelerateSurfaceCopy(const Tegra::Engines::Fermi2D::Surface& source,

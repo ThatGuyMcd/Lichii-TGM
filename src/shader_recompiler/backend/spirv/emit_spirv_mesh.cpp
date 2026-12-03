@@ -204,27 +204,31 @@ void ComputeMeshEpilogue(EmitContext& ctx) {
             copy();
         }
     }
-    // Primitive p: its k vertex indices (map bytes 4 + k * p). Past the count: 0 0 0 for a
-    // triangle (degenerate), MESH_EMULATION_UNUSED_VERTEX for a point or a line.
+    // Primitive p: its k vertex indices (map bytes 4 + k * p).
     const u32 corners{mesh.PrimitiveVertices()};
-    const Id unused_vertex{corners == 3 ? ctx.u32_zero_value
-                                        : ctx.Const(MESH_EMULATION_UNUSED_VERTEX)};
+    const Id unused_vertex{ctx.Const(MESH_EMULATION_UNUSED_VERTEX)};
+    const Id max_vertices{ctx.Const(mesh.max_vertices)};
     const Id index_base{ctx.OpIAdd(ctx.U32[1], block, ctx.Const(vertex_words))};
     for (u32 first = 0; first < mesh.max_primitives; first += threads) {
         const Id primitive{ctx.OpIAdd(ctx.U32[1], invocation, ctx.Const(first))};
         const auto write = [&] {
-            const Id used{ctx.OpULessThan(ctx.U1, primitive, count)};
+            Id used{ctx.OpULessThan(ctx.U1, primitive, count)};
             const Id offset{ctx.OpIMul(ctx.U32[1], primitive, ctx.Const(corners))};
             const Id byte{ctx.OpIAdd(ctx.U32[1], offset, ctx.Const(4U))};
             const Id destination{ctx.OpIAdd(ctx.U32[1], index_base, offset)};
+            std::array<Id, 3> indices;
             for (u32 element = 0; element < corners; ++element) {
                 const Id map_index{
                     Clamped(ctx, ctx.OpIAdd(ctx.U32[1], byte, ctx.Const(element)),
                             ctx.mesh_map_bytes)};
-                const Id value{ctx.OpLoad(ctx.U32[1], SharedWord(ctx, ctx.mesh_map, map_index))};
+                indices[element] = ctx.OpLoad(ctx.U32[1], SharedWord(ctx, ctx.mesh_map, map_index));
+                const Id in_range{ctx.OpULessThan(ctx.U1, indices[element], max_vertices)};
+                used = ctx.OpLogicalAnd(ctx.U1, used, in_range);
+            }
+            for (u32 element = 0; element < corners; ++element) {
                 ctx.OpStore(
                     OutputWord(ctx, ctx.OpIAdd(ctx.U32[1], destination, ctx.Const(element))),
-                    ctx.OpSelect(ctx.U32[1], used, value, unused_vertex));
+                    ctx.OpSelect(ctx.U32[1], used, indices[element], unused_vertex));
             }
         };
         if (first + threads > mesh.max_primitives) {
@@ -594,18 +598,13 @@ std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo&
         module.Decorate(point_size_output, spv::Decoration::BuiltIn, spv::BuiltIn::PointSize);
         interfaces.push_back(point_size_output);
     }
-    // Points and lines past the primitive count are culled with a clip distance: a repeated
-    // index is not degenerate for them, and a position outside the view volume alone still let
-    // RADV draw such points.
-    Id clip_distance{};
-    if (corners != 3) {
-        module.AddCapability(spv::Capability::ClipDistance);
-        const Id clip_array{module.TypeArray(f32_type, constant(1))};
-        clip_distance = module.AddGlobalVariable(
-            module.TypePointer(spv::StorageClass::Output, clip_array), spv::StorageClass::Output);
-        module.Decorate(clip_distance, spv::Decoration::BuiltIn, spv::BuiltIn::ClipDistance);
-        interfaces.push_back(clip_distance);
-    }
+    // A triangle with repeated indices can still rasterize in polygon-point mode.
+    module.AddCapability(spv::Capability::ClipDistance);
+    const Id clip_array{module.TypeArray(f32_type, constant(1))};
+    const Id clip_distance{module.AddGlobalVariable(
+        module.TypePointer(spv::StorageClass::Output, clip_array), spv::StorageClass::Output)};
+    module.Decorate(clip_distance, spv::Decoration::BuiltIn, spv::BuiltIn::ClipDistance);
+    interfaces.push_back(clip_distance);
     std::array<Id, IR::NUM_GENERICS> generics{};
     for (const u32 line : mesh.vertex_lines) {
         const IR::Attribute attribute{line};
@@ -653,6 +652,7 @@ std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo&
         u32_type, module.OpIAdd(u32_type, block, constant(mesh.max_vertices * vertex_lines)),
         module.OpIAdd(u32_type, module.OpIMul(u32_type, primitive, constant(corners)), corner))};
     const Id index{load(index_word)};
+    const Id unused{module.OpIEqual(bool_type, index, constant(MESH_EMULATION_UNUSED_VERTEX))};
     const Id vertex{
         module.OpUMin(u32_type, index, constant((std::max)(mesh.max_vertices, 1U) - 1))};
     const Id vertex_base{
@@ -660,7 +660,8 @@ std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo&
 
     module.OpStore(position, default_vec4);
     if (Sirit::ValidId(point_size_output)) {
-        module.OpStore(point_size_output, module.Constant(f32_type, point_size));
+        module.OpStore(point_size_output, module.OpSelect(f32_type, unused, one_f,
+                                                          module.Constant(f32_type, point_size)));
     }
     for (const Id generic : generics) {
         if (Sirit::ValidId(generic)) {
@@ -687,7 +688,7 @@ std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo&
                                                 constant(IR::GenericAttributeElement(attribute))),
                            value);
         } else if (attribute == IR::Attribute::PointSize && Sirit::ValidId(point_size_output)) {
-            module.OpStore(point_size_output, value);
+            module.OpStore(point_size_output, module.OpSelect(f32_type, unused, one_f, value));
         }
     }
     // OpenGL-style clip space, as the mesh epilogue's ConvertDepth: z = (z + w) / 2.
@@ -696,21 +697,15 @@ std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo&
                                  module.Constant(f32_type, 0.5f))};
         module.OpStore(module.OpAccessChain(output_f32, position, constant(2)), z);
     }
-    // A point or line past the primitive count: outside the clip volume (x and y beyond w), so
-    // nothing is drawn for it.
-    if (corners != 3) {
-        const Id outside{module.ConstantComposite(
-            vec4_type, std::array<Id, 4>{module.Constant(f32_type, 2.0f),
-                                         module.Constant(f32_type, 2.0f), zero_f, one_f})};
-        const Id unused{module.OpIEqual(bool_type, index, constant(MESH_EMULATION_UNUSED_VERTEX))};
-        const Id unused4{module.OpCompositeConstruct(module.TypeVector(bool_type, 4), unused,
-                                                     unused, unused, unused)};
-        module.OpStore(position, module.OpSelect(vec4_type, unused4, outside,
-                                                 module.OpLoad(vec4_type, position)));
-        module.OpStore(module.OpAccessChain(output_f32, clip_distance, constant(0)),
-                       module.OpSelect(f32_type, unused, module.Constant(f32_type, -1.0f),
-                                       one_f));
-    }
+    const Id outside{module.ConstantComposite(
+        vec4_type, std::array<Id, 4>{module.Constant(f32_type, 2.0f),
+                                     module.Constant(f32_type, 2.0f), zero_f, one_f})};
+    const Id unused4{module.OpCompositeConstruct(module.TypeVector(bool_type, 4), unused, unused,
+                                                 unused, unused)};
+    module.OpStore(
+        position, module.OpSelect(vec4_type, unused4, outside, module.OpLoad(vec4_type, position)));
+    module.OpStore(module.OpAccessChain(output_f32, clip_distance, constant(0)),
+                   module.OpSelect(f32_type, unused, module.Constant(f32_type, -1.0f), one_f));
     module.OpReturn();
     module.OpFunctionEnd();
     module.AddEntryPoint(spv::ExecutionModel::Vertex, main, "main", interfaces);

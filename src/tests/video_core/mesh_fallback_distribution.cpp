@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -233,7 +234,8 @@ u32 Saturate(u64 value) {
 
 constexpr u32 lookup_stride = 5;
 
-std::vector<u32> EmitLookupProbe(const Shader::MeshInfo& mesh) {
+template <typename EmitBody>
+std::vector<u32> EmitMeshProbe(const Shader::MeshInfo& mesh, const EmitBody& emit_body) {
     namespace IR = Shader::IR;
     Shader::ObjectPool<IR::Inst> pool;
     IR::Block entry{pool};
@@ -251,8 +253,7 @@ std::vector<u32> EmitLookupProbe(const Shader::MeshInfo& mesh) {
 
     IR::IREmitter ir{entry};
     ir.Prologue();
-    ir.IsbeWriteAttribute(ir.Imm32(0), ir.IsbeRead(ir.Imm32(16)));
-    ir.IsbeWriteAttribute(ir.Imm32(128), ir.IsbeRead(ir.Imm32(0)));
+    emit_body(ir);
     ir.Epilogue();
 
     Shader::Profile profile;
@@ -400,7 +401,10 @@ TEST_CASE("Mesh compute reads the selected live task across long runs of culled 
     mesh.vertex_lines = {static_cast<u32>(Shader::IR::Attribute::PositionX),
                          static_cast<u32>(Shader::IR::Attribute::PositionY)};
     const u32 block_words = SPIRV::MeshEmulationBlockWords(mesh);
-    const auto code = EmitLookupProbe(mesh);
+    const auto code = EmitMeshProbe(mesh, [](Shader::IR::IREmitter& ir) {
+        ir.IsbeWriteAttribute(ir.Imm32(0), ir.IsbeRead(ir.Imm32(16)));
+        ir.IsbeWriteAttribute(ir.Imm32(128), ir.IsbeRead(ir.Imm32(0)));
+    });
     if (const char* path = std::getenv("EDEN_MESH_TASK_LOOKUP_TEST_OUTPUT")) {
         std::ofstream output{std::filesystem::path{path}, std::ios::binary};
         output.write(reinterpret_cast<const char*>(code.data()), code.size() * sizeof(u32));
@@ -424,6 +428,54 @@ TEST_CASE("Mesh compute reads the selected live task across long runs of culled 
                 CHECK(result[group * block_words] == LookupProbe::PayloadTag(task));
                 CHECK(result[group * block_words + 1] == local);
             }
+        }
+    }
+}
+
+TEST_CASE("Mesh compute marks every corner of an invalid or inactive primitive",
+          "[.][mesh_invalid_corners]") {
+    TestDevice test;
+    REQUIRE(test.device->SupportedSpirvVersion() >= 0x00010400);
+    Harness harness{*test.device};
+    for (u32 topology = 0; topology != 3; ++topology) {
+        CAPTURE(topology);
+        Shader::MeshInfo mesh;
+        mesh.payload_words = lookup_stride;
+        mesh.max_vertices = 5;
+        mesh.max_primitives = 5;
+        mesh.topology = static_cast<decltype(mesh.topology)>(topology);
+        mesh.vertex_lines = {static_cast<u32>(Shader::IR::Attribute::PositionX)};
+        const u32 corners = mesh.PrimitiveVertices();
+        const auto code = EmitMeshProbe(mesh, [&](Shader::IR::IREmitter& ir) {
+            ir.IsbeWriteMapU32(ir.Imm32(3), ir.Imm32(4));
+            for (u32 corner = 0; corner != corners; ++corner) {
+                const auto write = [&](u32 primitive, u32 vertex) {
+                    ir.IsbeWriteMapU8(ir.Imm32(4 + primitive * corners + corner), ir.Imm32(vertex));
+                };
+                write(0, 4 - corner);
+                write(1, corner + 1 == corners ? 5 : corner);
+                write(2, 7 + corner);
+                write(3, corner);
+                write(4, corner);
+            }
+        });
+        if (const char* path = std::getenv("EDEN_MESH_FALLBACK_TEST_OUTPUT")) {
+            const auto name = "fallback-invalid-corners-" + std::to_string(topology) + ".spv";
+            std::filesystem::create_directories(path);
+            std::ofstream output{std::filesystem::path{path} / name, std::ios::binary};
+            output.write(reinterpret_cast<const char*>(code.data()),
+                         static_cast<std::streamsize>(code.size() * sizeof(u32)));
+            REQUIRE(output.good());
+        }
+        LookupProbe probe{harness, code};
+        const auto result = probe.Readback(std::array{1U}, SPIRV::MeshEmulationBlockWords(mesh));
+        const u32 indices = mesh.max_vertices * static_cast<u32>(mesh.vertex_lines.size());
+        for (u32 corner = 0; corner != corners; ++corner) {
+            CHECK(result[indices + corner] == 4 - corner);
+            CHECK(result[indices + corners + corner] == SPIRV::MESH_EMULATION_UNUSED_VERTEX);
+            CHECK(result[indices + 2 * corners + corner] == SPIRV::MESH_EMULATION_UNUSED_VERTEX);
+            CHECK(result[indices + 3 * corners + corner] == corner);
+            CHECK(result[indices + 4 * corners + corner] == SPIRV::MESH_EMULATION_UNUSED_VERTEX);
         }
     }
 }

@@ -681,6 +681,10 @@ add_test(NAME filesystem_buffer_bounds COMMAND tests "[filesystem_buffer_bounds]
 add_test(NAME filesystem_write_result COMMAND tests "[filesystem_write_result]")
 add_test(NAME game_list_control_metadata COMMAND tests "[game_list_control_metadata]")
 add_test(NAME audio_command_layout COMMAND tests "[audio_command_layout]")
+add_test(NAME uniform_direct_upload COMMAND tests "[uniform_direct_upload]")
+add_test(NAME vulkan_fsr1_edges
+    COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/video_core/fsr1_edges.py"
+        "${PROJECT_BINARY_DIR}/src/video_core/host_shaders/include/video_core/host_shaders")
 add_test(NAME legacy_compute_capture COMMAND tests "[legacy_compute_capture]")
 add_test(NAME vulkan_color_blend_formats COMMAND tests "[vulkan_color_blend_formats]")
 add_test(NAME vulkan_pipeline_maintenance COMMAND tests "[vulkan_pipeline_maintenance]")

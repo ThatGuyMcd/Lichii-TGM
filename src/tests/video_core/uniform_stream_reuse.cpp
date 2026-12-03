@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <span>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
@@ -21,9 +22,11 @@ struct Memory {
     std::array<u8, 8192> bytes{};
     u32 gathered{}; ///< Reads through ReadBlockUnsafe
     u32 in_place{}; ///< Ranges GetSpan handed out
+    const void* last_read_destination{};
     void ReadBlockUnsafe(u64 address, void* destination, u32 size) {
         Check(address + size <= bytes.size(), "read outside guest memory");
         std::memcpy(destination, bytes.data() + address, size);
+        last_read_destination = destination;
         ++gathered;
     }
     /// As the device memory manager: a range in one piece of host memory, here one that doesn't
@@ -44,6 +47,7 @@ struct Runtime {
     std::vector<std::vector<u8>> allocations;
     StreamUniformRef last{}, bound{};
     u64 tick{1};
+    bool refuse_next_allocation{};
     u64 CurrentTick() const {
         return tick;
     }
@@ -51,6 +55,10 @@ struct Runtime {
         return last;
     }
     std::span<u8> BindMappedUniformBuffer(size_t, u32, u32 size) {
+        if (refuse_next_allocation) {
+            refuse_next_allocation = false;
+            throw std::bad_alloc{};
+        }
         allocations.emplace_back(size);
         last = bound = StreamUniformRef{allocations.size() - 1};
         return allocations.back();
@@ -166,6 +174,50 @@ TEST_CASE("Uniform stream keeps require the same range and live allocation", "[v
     REQUIRE(BindSmallUniformReusing(runtime, memory, 0, 0, 0, 64, 64));
     VideoCommon::ResetUniformStreamReuse<Runtime>();
     CHECK_FALSE(RebindKeptUniform(runtime, 0, 0, 64, 64));
+}
+
+TEST_CASE("Changing small uniforms stream directly until a fresh comparison needs a snapshot",
+          "[video_core][uniform_direct_upload]") {
+    using VideoCommon::BindSmallUniformReusing;
+    using VideoCommon::RebindKeptUniform;
+    using Reuse = VideoCommon::UniformStreamReuse<Runtime::StreamUniformRef>;
+    Memory memory;
+    Runtime runtime;
+    VideoCommon::ResetUniformStreamReuse<Runtime>();
+
+    constexpr u64 address = 4090;
+    constexpr u32 size = 64;
+    auto bind = [&] {
+        REQUIRE(BindSmallUniformReusing(runtime, memory, 1, 4, 4, address, size, false));
+        CheckBound(runtime, memory, address, size);
+    };
+    for (u32 index = 0; index < Reuse::MissStreak; ++index) {
+        memory.bytes[address] = static_cast<u8>(index + 1);
+        bind();
+    }
+    const auto& slot = VideoCommon::UniformStreamReuseState<Runtime::StreamUniformRef>().slots[1][4];
+    REQUIRE(slot.direct == Reuse::DirectBinds);
+
+    runtime.refuse_next_allocation = true;
+    REQUIRE_THROWS_AS(BindSmallUniformReusing(runtime, memory, 1, 4, 4, 256, size, false),
+                      std::bad_alloc);
+    CHECK(slot.direct == Reuse::DirectBinds);
+    CHECK_FALSE(RebindKeptUniform(runtime, 1, 4, 256, size));
+    REQUIRE(RebindKeptUniform(runtime, 1, 4, address, size));
+    CheckBound(runtime, memory, address, size);
+
+    for (u32 index = 0; index < Reuse::DirectBinds; ++index) {
+        memory.bytes[address + size - 1] = static_cast<u8>(index + 1);
+        bind();
+        const bool last_direct_bind = index + 1 == Reuse::DirectBinds;
+        const auto* destination = runtime.allocations.back().data();
+        CHECK((memory.last_read_destination == destination) == !last_direct_bind);
+        REQUIRE(RebindKeptUniform(runtime, 1, 4, address, size));
+        CheckBound(runtime, memory, address, size);
+    }
+    const auto allocations = runtime.allocations.size();
+    bind();
+    CHECK(runtime.allocations.size() == allocations);
 }
 
 TEST_CASE("Uniform stream reuse: a slot whose bytes change every bind skips the compare",

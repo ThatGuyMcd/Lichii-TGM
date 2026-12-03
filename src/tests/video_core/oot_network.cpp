@@ -7,6 +7,42 @@
 
 using namespace VideoCommon::OotNetwork;
 
+TEST_CASE("Ocarina initial unsupported depth parks between distinct eligible frames",
+          "[video_core][oot_network]") {
+    InitialDepthRetry retry;
+    for (u64 frame = 10; frame != 14; ++frame) {
+        REQUIRE_FALSE(retry.IsParked(frame));
+        retry.Decline(frame);
+        retry.Decline(frame);
+        CHECK_FALSE(retry.IsParked(frame));
+    }
+    for (u64 frame = 14; frame != 43; ++frame) {
+        REQUIRE(retry.IsParked(frame));
+    }
+    REQUIRE_FALSE(retry.IsParked(43));
+    retry.Decline(43);
+    CHECK_FALSE(retry.IsParked(43));
+    CHECK(retry.IsParked(44));
+    CHECK(retry.IsParked(72));
+    CHECK_FALSE(retry.IsParked(73));
+}
+
+TEST_CASE("Ocarina initial unsupported depth needs a new streak after recovery or another decline",
+          "[video_core][oot_network]") {
+    InitialDepthRetry retry;
+    for (const u64 frame : {0, 1, 3, 4, 5}) {
+        REQUIRE_FALSE(retry.IsParked(frame));
+        retry.Decline(frame);
+    }
+    REQUIRE_FALSE(retry.IsParked(6));
+    retry.Decline(6);
+    REQUIRE(retry.IsParked(7));
+    retry.Reset();
+    CHECK_FALSE(retry.IsParked(7));
+    retry.Decline(7);
+    CHECK_FALSE(retry.IsParked(8));
+}
+
 TEST_CASE("Ocarina of Time tonemap shaders are recognized", "[video_core][oot_network]") {
     STATIC_REQUIRE(IsTonemapShader(0xbded5ce917183214ULL));
     STATIC_REQUIRE(IsTonemapShader(0x6cb06edf14be1d79ULL));

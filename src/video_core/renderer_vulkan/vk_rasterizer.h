@@ -190,7 +190,7 @@ public:
                                    std::array<f32, 2> jitter,
                                    std::array<f32, 2> motion_scale, bool use_history,
                                    std::optional<std::array<u32, 2>> render_region) override;
-    VideoCommon::OotNetwork::BypassState* OotNetworkBypass() override;
+    VideoCommon::OotNetwork::BypassState* OotNetworkBypass(u64 native_key) override;
     void OotSceneEnd() override;
     bool AccelerateOotDlss(const Tegra::Engines::Fermi2D::Surface& src,
                            const Tegra::Engines::Fermi2D::Surface& dst,
@@ -350,6 +350,7 @@ private:
     /// EDEN_NX2_PENDING_WRITE_TRACE: logs bound buffer ranges with collected, unapplied CPU writes.
     void TracePendingCpuWrites(bool compute, std::span<const u64> shader_hashes);
     bool OcarinaTemporalEnabled() const;
+    bool CanParkOcarinaUpscale(u64 native_key) const;
     void TrackOcarinaCamera();
     /// Offsets the viewport of Ocarina's scene draws (depth-tested, into the scene depth) by a
     /// sub-pixel amount that changes every frame while FSR replaces the game's upscale, so FSR
@@ -421,6 +422,7 @@ private:
     std::unique_ptr<class OcarinaUpscaler> oot_live_dlss;
     bool oot_live_failed{};
     VideoCommon::UpscalerFallbackLog oot_fallback_log;
+    VideoCommon::OotNetwork::InitialDepthRetry oot_depth_retry;
     /// The furthest check this frame's scene draws reached without giving a camera, for the log.
     struct OcarinaCameraMiss {
         u64 frame{};

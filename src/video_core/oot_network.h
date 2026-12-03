@@ -27,6 +27,38 @@ constexpr u64 PrepassProgramKey = 0x8475d671e6967428ULL;
 constexpr u64 NetworkProgramKey = 0x42593194bb0b2b32ULL;
 constexpr u64 OutputProgramKey = 0xda6df3e54c716df2ULL;
 
+/// Bypass the known output pass between attempts after repeated unsupported-depth declines.
+class InitialDepthRetry {
+public:
+    [[nodiscard]] bool IsParked(u64 frame) const {
+        if (declines != DeclinesBeforePark) {
+            return false;
+        }
+        const u64 elapsed = frame - last_decline;
+        return elapsed != 0 && elapsed < RetryInterval;
+    }
+
+    void Decline(u64 frame) {
+        if ((declines != 0 && frame == last_decline) || IsParked(frame)) {
+            return;
+        }
+        if (declines != DeclinesBeforePark) {
+            declines = frame - last_decline == 1 ? declines + 1 : 1;
+        }
+        last_decline = frame;
+    }
+
+    void Reset() {
+        declines = 0;
+    }
+
+private:
+    static constexpr u32 DeclinesBeforePark = 4;
+    static constexpr u64 RetryInterval = 30;
+    u64 last_decline{};
+    u32 declines{};
+};
+
 // Base v65536 output passes sample cb0+0xc0 and store to cb0+0xd0. Match them
 // before translation because the translator may reject their per-tap gathers.
 struct BaseOutputProgram {

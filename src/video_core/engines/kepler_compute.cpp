@@ -1507,7 +1507,7 @@ bool KeplerCompute::BypassOotNetwork(u64 program_id, u64 native_key) {
     if (!BypassEnabled(program_id)) {
         return false;
     }
-    auto* const bypass = rasterizer->OotNetworkBypass();
+    auto* const bypass = rasterizer->OotNetworkBypass(native_key);
     if (!bypass) {
         return false;
     }

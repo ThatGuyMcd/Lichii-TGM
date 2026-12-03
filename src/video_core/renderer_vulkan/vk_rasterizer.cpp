@@ -2147,10 +2147,11 @@ void RasterizerVulkan::DrawIndirect() {
     buffer_cache.SetDrawIndirect(nullptr);
 }
 
-VideoCommon::OotNetwork::BypassState* RasterizerVulkan::OotNetworkBypass() {
-    // Temporal upscaling replaces the same output pass and takes precedence until it fails.
+VideoCommon::OotNetwork::BypassState* RasterizerVulkan::OotNetworkBypass(u64 native_key) {
+    // The retry frame must reach the original dispatch so it can attempt the upscale again.
     if (VideoCommon::OotDlss::Requested() ||
-        (OcarinaTemporalEnabled() && !(oot_live_dlss && oot_live_dlss->EvaluationFailed()))) {
+        (OcarinaTemporalEnabled() && !(oot_live_dlss && oot_live_dlss->EvaluationFailed()) &&
+         !(CanParkOcarinaUpscale(native_key) && oot_depth_retry.IsParked(render_trace_frame)))) {
         static bool logged = false;
         if (!std::exchange(logged, true)) {
             LOG_INFO(Render_Vulkan, "Ocarina of Time: No sharpening is off while temporal upscaling is on");
@@ -3728,6 +3729,13 @@ bool RasterizerVulkan::OcarinaTemporalEnabled() const {
     return *oot_backend != VideoCommon::OcarinaUpscaleBackend::Native;
 }
 
+bool RasterizerVulkan::CanParkOcarinaUpscale(u64 native_key) const {
+    // After any upscale is submitted, the scene may already have temporal jitter.
+    return native_key == VideoCommon::OotNetwork::OutputProgramKey && !oot_dlss_frame &&
+           oot_backend == VideoCommon::OcarinaUpscaleBackend::Fsr && !frame_dump.Capturing() &&
+           VideoCommon::OotNetwork::BypassEnabled(program_id);
+}
+
 /// Capture the two camera matrices from a draw targeting the scene color and depth. Terrain and
 /// materials draw with several vertex shaders, so any draw into a scene-sized target qualifies;
 /// the camera buffer's contents are checked below.
@@ -3981,8 +3989,20 @@ bool RasterizerVulkan::TryOcarinaUpscale(const ComputePipeline& pipeline, u64 na
         }
         return false;
     }
+    const bool can_park = CanParkOcarinaUpscale(native_key);
+    if (can_park && oot_depth_retry.IsParked(render_trace_frame)) {
+        return false;
+    }
     // Logs why the game's own upscale draws (VideoCommon::UpscalerFallbackLog).
-    const auto fail = [this](const char* reason, std::string_view detail = {}) {
+    const auto fail = [this, can_park](const char* reason, std::string_view detail = {},
+                                      bool unsupported_depth = false) {
+        if (can_park) {
+            if (unsupported_depth) {
+                oot_depth_retry.Decline(render_trace_frame);
+            } else {
+                oot_depth_retry.Reset();
+            }
+        }
         if (const auto start = oot_fallback_log.Fallback(render_trace_frame,
                                                          std::chrono::steady_clock::now(), reason)) {
             LOG_INFO(Render_Vulkan,
@@ -4031,7 +4051,7 @@ bool RasterizerVulkan::TryOcarinaUpscale(const ComputePipeline& pipeline, u64 na
     const auto* backing = depth.BackingImage();
     if (!backing || depth.IsRescaled() || depth.format != VideoCore::Surface::PixelFormat::D32_FLOAT ||
         depth.range != VideoCommon::SubresourceRange{} || backing->info.num_samples != 1) {
-        return fail("unsupported scene depth");
+        return fail("unsupported scene depth", {}, true);
     }
 
     const auto sampled = pipeline.SampledImages();
@@ -4140,6 +4160,7 @@ bool RasterizerVulkan::TryOcarinaUpscale(const ComputePipeline& pipeline, u64 na
             oot_4k_scene_frame = render_trace_frame;
             oot_4k_guest_present = VK_NULL_HANDLE;
         }
+        oot_depth_retry.Reset();
         oot_dlss_frame = render_trace_frame;
         // AMD's jitter phase count for FSR: 8 * (output / render width)^2, so 18 for 1440p -> 4K
         // and 8 for native AA.
